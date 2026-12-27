@@ -1,4 +1,6 @@
+import html
 import io
+import json
 import os
 import re
 import sqlite3
@@ -18,6 +20,7 @@ import care
 import db
 import feeding
 import govee
+import readings
 
 TZ, FIVE = ZoneInfo("America/Chicago"), time(5)
 MAC = "aa:bb:cc:dd:ee:ff"
@@ -429,6 +432,50 @@ class Web(unittest.TestCase):
         self.c.post("/animals/1/retire")
         self.assertNotIn("Target", self.c.get("/environment").text)
 
+    def past(self, *rows, address="aa:bb:cc:00:1a:51", animal=1):
+        con = readings.connect(os.path.join(self.dir.name, "t.db"))
+        for ago, temp, humidity in rows:
+            readings.save(con, address, animal, self.now - ago, temp, humidity)
+        con.commit()
+        con.close()
+
+    def points(self, period="day", sensor=1):
+        found = re.findall(r'data-points="([^"]*)"', self.c.get(f"/sensors/{sensor}?period={period}").text)
+        return [json.loads(html.unescape(f)) for f in found]
+
+    def test_sensor_graphs(self):
+        self.add()
+        self.add("Other")
+        self.c.post("/animals/1/ranges", data=dict(name="Bask", temp_min=110, temp_max=130))
+        self.hear()
+        self.c.post("/sensors/add/aa:bb:cc:00:1a:51", data=dict(name="Probe", animal_id=1, range_id=1))
+        self.assertIn("No history", self.c.get("/sensors/1").text)
+        self.past((3590, 120, 10), (3591, 121, 11), (3592, 125, 12), (7200, 118, 14), (3 * 86400, 60, 50), (40 * 86400, 50, 40))
+        temp, humidity = self.points()
+        self.assertEqual([p[2] for p in temp], ["118.0\u00b0F", "122.0\u00b0F"])  # averaged over five minutes
+        self.assertIn("120.0\u2013125.0", temp[1][3])
+        self.assertEqual([p[2] for p in humidity], ["14%", "11%"])
+        page = self.c.get("/sensors/1").text
+        self.assertIn("Highest 130", page)
+        self.assertEqual(re.search(r'class="trace" d="([^"]*)"', page)[1].count("M"), 2)  # silence isn't bridged
+        self.assertEqual(len(self.points("week")[0]), 3)
+        self.assertEqual(len(self.points("year")[0]), 3)
+        self.assertEqual(self.c.get("/sensors/1?period=nope").status_code, 200)
+        self.assertEqual(self.c.get("/sensors/9").status_code, 404)
+        self.assertIn('class="trace"', self.c.get("/environment").text)
+        self.assertIn('class="trace"', self.c.get("/animals/1").text)
+        self.c.post("/sensors/1", data=dict(name="Probe", animal_id=2))  # the history stays with the first animal
+        self.assertIn("No history", self.c.get("/sensors/1").text)
+
+    def test_graph_dates_across_a_clock_change(self):
+        self.now = at(2026, 11, 3, 12)
+        for period in readings.PERIODS:
+            _, length, _ = readings.PERIODS[period]
+            ticks = readings.time_ticks(period, self.now - length, self.now, TZ)
+            self.assertTrue(3 <= len(ticks) <= 13, (period, ticks))
+            self.assertEqual(len({t["text"] for t in ticks}), len(ticks))
+            self.assertTrue(all(0 <= t["left"] <= 100 for t in ticks))
+
     def hear(self, address="aa:bb:cc:00:1a:51", name="GVH5075_1A51", **over):
         con = db.connect(os.path.join(self.dir.name, "t.db"))
         db.hear(con, dict(dict(address=address, name=name, temp_f=91.8, humidity=41, battery=61, rssi=-79, at=self.now), **over))
@@ -576,6 +623,15 @@ class Backup(unittest.TestCase):
         new.mkdir()
         backup.restore(str(copy / "pets.sql"), str(new / "pets.db"))
         self.assertEqual([(p.name, p.read_bytes()) for p in (new / "photos").iterdir()], [("1-new.jpg", b"new")])
+
+    def test_sensor_history_is_left_out(self):
+        con = readings.connect(self.db)
+        readings.save(con, "aa:bb:cc:00:1a:51", 1, 1_700_000_000, 99.9, 50)
+        con.commit()
+        con.close()
+        backup.backup(self.db, self.repo)
+        self.assertEqual(self.git("-C", self.repo, "ls-files").split(), ["pets.sql"])
+        self.assertNotIn("99.9", (Path(self.repo) / "pets.sql").read_text(encoding="utf-8"))
 
     def test_failed_push_is_not_a_success_and_is_sent_later(self):
         self.git("-C", self.repo, "remote", "set-url", "origin", str(self.dir / "missing.git"))

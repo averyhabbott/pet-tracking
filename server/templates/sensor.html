@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}{{ s.titles|join(' ') }}{% endblock %}
+{% block head %}<meta http-equiv="refresh" content="300">{% endblock %}
+{% block body %}
+<header class="title"><h1>{{ s.titles|join(' \u00b7 ') }}</h1>
+<p>{% if s.temp_f is none %}No reading yet{% else %}<b>{{ '%.1f'|format(s.temp_f) }}°F &middot; {{ '%.0f'|format(s.humidity) }}%</b> {{ 'last heard ' ~ fmt(s.read_at) if s.stale else 'now' }}{% endif %}</p>
+<span class="links">{% if s.animal_id %}<a class="button" href="{{ url_for('animal_page', animal_id=s.animal_id) }}">{{ s.animal }}</a>{% endif %}
+<a class="button" href="{{ url_for('sensor_settings') }}#sensor-{{ s.id }}">Edit</a></span></header>
+<p class="tabs">{% for key, p in periods.items() %}<a href="?period={{ key }}"{% if key == period %} aria-current="true"{% endif %}>{{ p[0] }}</a>{% endfor %}</p>
+{% for c in charts %}
+<section class="panel climate">
+<h2>{{ c.name }} <span class="soft">{{ c.low }}&ndash;{{ c.high }}{{ c.unit }}</span></h2>
+<div class="plot" data-points="{{ c.points|tojson|forceescape }}">
+{% for t in c.ticks %}<i style="bottom: {{ t.up }}%"><span>{{ t.text }}</span></i>{% endfor %}
+<svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="{{ c.name }}, from {{ c.low }} to {{ c.high }}{{ c.unit }}. The numbers are in the table below."><path class="band" d="{{ c.band }}"/><path class="trace" d="{{ c.line }}"/></svg>
+{% for l in c.limits %}<i class="limit" style="bottom: {{ l.up }}%"><span>{{ l.text }}</span></i>{% endfor %}
+<div class="reading" hidden><p><b></b><span></span></p></div>
+</div>
+<div class="dates" aria-hidden="true">{% for t in ticks %}<span style="left: {{ t.left }}%"{% if loop.index0 % 2 %} class="odd"{% endif %}>{{ t.text }}</span>{% endfor %}</div>
+</section>
+{% else %}<p>No history for this period yet. A point is added every five minutes.</p>{% endfor %}
+{% if charts %}
+{% if period != 'day' %}<p class="soft">The line is the average. The shading runs from the lowest to the highest reading.</p>{% endif %}
+<details><summary>Numbers</summary>
+<table><thead><tr><th scope="col">{{ {'day': 'Hour', 'year': 'Month'}.get(period, 'Day') }}</th><th scope="col">Temperature</th><th scope="col">Humidity</th></tr></thead>
+<tbody>{% for r in table %}<tr><th scope="row">{{ r.when }}</th><td>{{ '%.1f–%.1f'|format(r.temp_low, r.temp_high) }}°F</td><td>{{ '%.0f–%.0f'|format(r.humidity_low, r.humidity_high) }}%</td></tr>{% endfor %}</tbody></table>
+</details>{% endif %}
+<script src="{{ url_for('static', filename='chart.js') }}"></script>
+{% endblock %}

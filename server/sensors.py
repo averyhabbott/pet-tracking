@@ -17,6 +17,7 @@ from contextlib import closing
 
 import db
 import govee
+import readings as history
 
 SAVE_EVERY = 5
 FORGET_AFTER = 24 * 60 * 60  # sensors nobody added
@@ -120,9 +121,13 @@ def listen(database: str) -> None:
 
 
 def save(database: str, readings: list[dict]) -> None:
-    with closing(db.connect(database)) as con:
+    with closing(db.connect(database)) as con, closing(history.connect(database)) as past:
         for r in readings:
             db.hear(con, r)
+            sensor = con.execute("SELECT animal_id FROM sensors WHERE address = ?", (r["address"],)).fetchone()
+            if sensor:
+                history.save(past, r["address"], sensor["animal_id"], r["at"], r["temp_f"], r["humidity"])
+        past.commit()
         con.execute("DELETE FROM heard WHERE read_at < ?", (int(time.time()) - FORGET_AFTER,))
         con.commit()
 

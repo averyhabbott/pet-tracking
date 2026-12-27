@@ -14,7 +14,7 @@
 <nav>
 {% for ep, label, symbol, pages in [
   ('dashboard', 'Home', 'home', ['dashboard', 'feeding_list']), ('calendar', 'Records', 'records', ['calendar', 'history']),
-  ('webcams', 'Webcams', 'camera', ['webcams', 'webcam']), ('environment_page', 'Environment', 'environment', ['environment_page']),
+  ('webcams', 'Webcams', 'camera', ['webcams', 'webcam']), ('environment_page', 'Environment', 'environment', ['environment_page', 'sensor_page']),
   ('settings', 'Settings', 'settings', in_settings)] %}
 <a href="{{ url_for(ep) }}"{% if request.endpoint in pages %} aria-current="{{ 'page' if request.endpoint == ep else 'true' }}"{% endif %}>{{ ui.icon(symbol) }}{{ label }}</a>
 {% endfor %}

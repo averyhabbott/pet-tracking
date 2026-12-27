@@ -14,6 +14,7 @@ import backup
 import care
 import db
 import feeding
+import readings
 
 MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
 MAX_EVENTS = 200
@@ -34,6 +35,12 @@ def get_db():
     if "db" not in g:
         g.db = db.connect(current_app.config["DATABASE"])
     return g.db
+
+
+def get_history():
+    if "history" not in g:
+        g.history = readings.connect(current_app.config["DATABASE"])
+    return g.history
 
 
 def rules():
@@ -110,6 +117,10 @@ def environment(now: int, animal_id=None):
     outlets = con.execute("SELECT x.*, a.name AS animal FROM outlets x LEFT JOIN animals a ON a.id = x.animal_id "
                           + pick, (animal_id, animal_id)).fetchall()
     return sensors, outlets
+
+
+def with_sparks(sensors: list[dict], now: int) -> list[dict]:
+    return [dict(s, spark=readings.spark(get_history(), s, now)) for s in sensors]
 
 
 def target(low, high) -> str | None:
@@ -276,9 +287,10 @@ def create_app(database: str) -> Flask:
 
     @app.teardown_appcontext
     def close(_exc):
-        con = g.pop("db", None)
-        if con is not None:
-            con.close()
+        for name in ("db", "history"):
+            con = g.pop(name, None)
+            if con is not None:
+                con.close()
 
     @app.before_request
     def same_site_only():
@@ -503,8 +515,9 @@ def create_app(database: str) -> Flask:
     @app.get("/environment")
     def environment_page():
         _, tz = rules()
-        sensors, outlets = environment(int(time.time()))
-        return render_template("environment.html", sensors=sensors, outlets=outlets,
+        now = int(time.time())
+        sensors, outlets = environment(now)
+        return render_template("environment.html", sensors=with_sparks(sensors, now), outlets=outlets,
                                fmt=lambda t: feeding.format_time(t, tz))
 
     # --- Sensors: sensors.py hears them, these pages say whose they are ---
@@ -545,6 +558,17 @@ def create_app(database: str) -> Flask:
         if start and animal_id:
             return redirect(url_for("animal_page", animal_id=animal_id))
         return redirect(url_for("find_sensor"))  # there may be more to add
+
+    @app.get("/sensors/<int:sensor_id>")
+    def sensor_page(sensor_id):
+        now, (_, tz) = int(time.time()), rules()
+        sensor = next((s for s in environment(now)[0] if s["id"] == sensor_id), None) or abort(404)
+        period = request.args.get("period")
+        if period not in readings.PERIODS:
+            period = "day"
+        return render_template("sensor.html", s=sensor, period=period, periods=readings.PERIODS,
+                               fmt=lambda t: feeding.format_time(t, tz),
+                               **readings.charts(get_history(), sensor, period, now, tz))
 
     @app.post("/sensors/<int:sensor_id>")
     def edit_sensor(sensor_id):
@@ -597,7 +621,7 @@ def create_app(database: str) -> Flask:
                                usual=care.meal(*(animal[k] for k in db.MEAL)), months=months,
                                charts=care.charts(items, now, months, tz), days=care.by_day(items[:PET_HISTORY]), shown=PET_HISTORY,
                                total=len(items), born=born, photos=photo_list(animal_id),
-                               cameras=cameras(animal_id), sensors=sensors, outlets=outlets,
+                               cameras=cameras(animal_id), sensors=with_sparks(sensors, now), outlets=outlets,
                                fmt=lambda t: feeding.format_time(t, tz))
 
     @app.route("/animals/<int:animal_id>/edit", methods=["GET", "POST"])

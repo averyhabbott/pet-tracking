@@ -12,6 +12,7 @@
 {% if target %}<span>Target {{ target }} {{ unit }}</span>{% endif %}</dd></div>
 {% endfor %}
 </dl>
+<a class="spark" href="{{ url_for('sensor_page', sensor_id=s.id) }}">{% if s.spark %}<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="trace" d="{{ s.spark }}"/></svg>{% endif %}<span>{{ 'Temperature, last 24 hours' if s.spark else 'Graphs' }}</span></a>
 <p class="change"><a href="{{ url_for('sensor_settings') }}#sensor-{{ s.id }}">{{ "Change" if s.range or not s.animal_id else "Pick a range" }}</a></p>
 {% if s.stale %}<p class="problem">{% if s.read_at %}No reading since {{ fmt(s.read_at) }}{% else %}No reading yet{% endif %}</p>{% endif %}
 {% if s.low_battery %}<p class="problem">Battery low ({{ s.battery }}%)</p>{% endif %}
