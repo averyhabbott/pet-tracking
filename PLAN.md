@@ -46,8 +46,7 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
 - **Buttons:** (Menu = FED, Exit = REFUSED, wheel = menu)
   - **FED:** logs a feeding.
   - **REFUSED:** two-button animals only. Logs a refusal; the due date does not change (option C).
-  - **Long press on FED (about 2 s):** undoes the last event.
-  - **Wheel (turn or press):** opens a menu with check in now, tag info and undo last entry. Turn to move, press to select, Exit to go back. It closes after 30 s.
+  - **Wheel (turn or press):** opens a menu with check in now, tag info and undo. Undo names the entry it will remove ("Undo fed, 9:12 PM"). There is no long press: undo is only in the menu, where it's visible. Turn to move, press to select, Exit to go back. It closes after 30 s.
 
 ## Display content
 - **Button labels:** drawn on the right edge beside the real buttons: FED at the top, a wheel symbol in the middle, REFUSED at the bottom (two-button animals only). NOT SENT and OFFLINE show at the bottom left.

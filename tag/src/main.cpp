@@ -1,7 +1,7 @@
 // Pet feeding tag. Wakes on a button or a timer, talks to the Pi, updates the
 // e-paper and goes back to deep sleep. Everything about the animal comes from the Pi.
 //
-//   Menu           log a feeding        (hold 2 s: undo the last entry)
+//   Menu           log a feeding
 //   Exit           log a refusal        (two-button animals only)
 //   Wheel          open the menu: check in now, undo, tag info
 //                  (turn to move, press to select, Exit to go back)
@@ -23,10 +23,9 @@
 #include "screens.h"
 #include "secrets.h"
 
-constexpr char FIRMWARE[] = "1.2.0";
+constexpr char FIRMWARE[] = "1.3.0";
 constexpr uint16_t SERVER_PORT = 8080;
 constexpr time_t CLOCK_VALID = 1767225600;  // 2026-01-01; anything earlier means "not set"
-constexpr uint32_t LONG_PRESS_MS = 2000;
 constexpr uint32_t MENU_TIMEOUT_MS = 30000;
 constexpr uint32_t AWAKE_MS = 2000;           // stay up this long after the last activity
 constexpr uint32_t STUCK_BUTTON_MS = 10000;   // sleep anyway if a button stays down
@@ -375,15 +374,6 @@ bool finishSync() {
 // --- Buttons ---------------------------------------------------------------
 bool isDown(int pin) { return digitalRead(pin) == LOW; }
 
-void blink(int times) {
-  for (int i = 0; i < times; i++) {
-    digitalWrite(PIN_LED, LOW);
-    delay(120);
-    digitalWrite(PIN_LED, HIGH);
-    delay(120);
-  }
-}
-
 void record(const char *type) {
   if (queued == MAX_QUEUE) memmove(queue, queue + 1, --queued * sizeof(Event));
   Event &e = queue[queued++];
@@ -444,7 +434,7 @@ void showTagInfo() {
     const time_t t = lastSync;
     tm local;
     localtime_r(&t, &local);
-    strftime(checkIn, sizeof checkIn, "Checked in %b %d, %I:%M %p", &local);
+    strftime(checkIn, sizeof checkIn, "Synced %b %d, %I:%M %p", &local);
   }
   if (signalDbm) snprintf(wifi, sizeof wifi, "WiFi signal: %ld dBm", (long)signalDbm);
   else strlcpy(wifi, "WiFi signal: unknown", sizeof wifi);
@@ -455,9 +445,35 @@ void showTagInfo() {
   showInfo(lines, 6);
 }
 
+// Says what an undo would remove, such as "Undo fed, 9:12 PM". False if there's nothing to undo.
+bool undoLabel(char *out, size_t size) {
+  const time_t last = max(state.lastFed, state.lastRefused), today = now();
+  if (!state.assigned || !last) return false;
+  const char *type = state.lastRefused > state.lastFed ? "refused" : "fed";
+  tm t, n;
+  localtime_r(&last, &t);
+  localtime_r(&today, &n);
+  char when[16];
+  if (last < CLOCK_VALID) {
+    snprintf(out, size, "Undo %s", type);  // pressed before the clock was set
+    return true;
+  }
+  if (t.tm_year == n.tm_year && t.tm_yday == n.tm_yday) {
+    snprintf(when, sizeof when, "%d:%02d %s", t.tm_hour % 12 ? t.tm_hour % 12 : 12, t.tm_min,
+             t.tm_hour < 12 ? "AM" : "PM");
+  } else {
+    strftime(when, sizeof when, "%b ", &t);
+    snprintf(when + strlen(when), sizeof when - strlen(when), "%d", t.tm_mday);
+  }
+  snprintf(out, size, "Undo %s, %s", type, when);
+  return true;
+}
+
 void openMenu() {
-  static const char *const ALL[] = {"Check in now", "Tag info", "Undo last entry"};
-  const size_t count = state.assigned ? 3 : 2;  // nothing to undo without an animal
+  enum { CHECK_IN, TAG_INFO, UNDO };
+  char undo[40];
+  const char *const ALL[] = {"Check in now", "Tag info", undo};
+  const size_t count = undoLabel(undo, sizeof undo) ? 3 : 2;
   size_t selected = 0;
   bool info = false;
   for (int b = 0; b < BUTTON_COUNT; b++) take(b);
@@ -475,7 +491,7 @@ void openMenu() {
       break;
     } else {
       selected = constrain((int)selected + move, 0, (int)count - 1);
-      if (select && selected == 1) info = true;
+      if (select && selected == TAG_INFO) info = true;
       else if (select) action = selected;
     }
     if (info) showTagInfo();
@@ -485,7 +501,7 @@ void openMenu() {
   Serial.printf("menu: closed, action %d\n", action);
   // Without this, the press that closed the menu could count as a refusal.
   waitForRelease();
-  if (action == 2) record("undo");
+  if (action == UNDO) record("undo");
   if (action >= 0) startSync(true);
   render();
   for (int b = 0; b < BUTTON_COUNT; b++) take(b);
@@ -503,17 +519,8 @@ bool isRepeat(const char *type, int64_t last) {
 // Handles waiting presses, saving each before anything slow happens. Returns true if there were any.
 bool handleButtons() {
   if (take(FED)) {
-    const uint32_t pressedAt = counters[FED].lastChange;
-    while (isDown(PIN_FED) && millis() - pressedAt < LONG_PRESS_MS) delay(5);
-    const bool undo = isDown(PIN_FED);
-    if (state.assigned && undo) {
-      blink(3);
-      record("undo");
-    } else if (state.assigned && !isRepeat("fed", state.lastFed)) {
-      record("fed");
-    } else if (state.assigned) {
-      return true;
-    }
+    if (state.assigned && isRepeat("fed", state.lastFed)) return true;
+    if (state.assigned) record("fed");
     startSync(true);
     render();
     return true;
@@ -566,7 +573,7 @@ void preview() {
   showAnimal({"Gecko", true, 0, 0, 0, true, false, nullptr});
   showMessage("New tag", "AA:BB:CC:DD:EE:FF", "Assign it on the web page,", "then press the top button.");
   showMessage("Can't connect", "Check the WiFi and the Pi.", "Trying again soon.");
-  static const char *const items[] = {"Check in now", "Tag info", "Undo last entry"};
+  static const char *const items[] = {"Check in now", "Tag info", "Undo refused, 12:50 AM"};
   showMenu(items, 3, 0);
   showMenu(items, 3, 1);
   lastSync = refused;
