@@ -24,6 +24,11 @@ a { color: var(--accent); }
 .photo { position: relative; display: block; aspect-ratio: 4 / 3; overflow: hidden; background: #223025; color: #fff; text-decoration: none; }
 .photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .no-photo { display: grid; place-items: center; height: 100%; font-size: 4rem; font-weight: 700; color: #56705b; }
+.count { position: absolute; right: 8px; bottom: 8px; padding: 2px 10px; border-radius: 99px; background: rgb(0 0 0 / .65); font-size: .85rem; font-weight: 600; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(46%, 220px), 1fr)); gap: 12px; }
+.gallery .photo { aspect-ratio: 1; border-radius: 12px; border: 1px solid var(--line); }
+.gallery .highlight { border: 2px solid var(--accent); }
+.big-photo { display: block; max-width: 100%; max-height: calc(100vh - 260px); max-height: calc(100dvh - 260px); margin-bottom: 12px; border-radius: 12px; }
 .badge { position: absolute; top: 10px; left: 10px; padding: 2px 10px; border-radius: 99px; background: rgb(0 0 0 / .65); font-size: .9rem; font-weight: 600; }
 .badge svg { width: .95em; height: .95em; vertical-align: -.1em; fill: none; stroke: currentColor; stroke-width: 1.8; }
 .caption { position: absolute; inset: auto 0 0; padding: 40px 14px 10px; background: linear-gradient(transparent, rgb(0 0 0 / .85)); }
@@ -65,6 +70,11 @@ a { color: var(--accent); }
 .problem { color: var(--hungry); }
 .now .env + .env { margin-top: 14px; }
 .add { margin: 16px 0 0; }
+.env .change { margin-top: 8px; font-size: .9rem; }
+#ranges { scroll-margin-top: 70px; }
+.sheets { display: grid; margin-bottom: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 14px; align-items: start; }
+.sheet { max-width: none; margin: 0; scroll-margin-top: 80px; }
+.sheet p, .sheet h3 { margin: 0; }
 .found { max-width: 620px; }
 .found b { font-size: 1.3rem; }
 .switch { padding: 2px 14px; border: 1px solid var(--line); border-radius: 99px; color: var(--soft); }

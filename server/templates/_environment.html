@@ -1,17 +1,18 @@
 {% for s in sensors %}
 <section class="env{% if s.temp_problem or s.humidity_problem %} alert{% endif %}">
-<h2>{{ s.name if animal else s.animal or s.name }}</h2>
-{% if not animal and s.animal and s.animal != s.name %}<p class="soft">{{ s.name }}</p>{% endif %}
+<h2>{{ s.titles[0] }}</h2>
+{% if s.titles|length > 1 %}<p class="soft">{{ s.titles[1:]|join(" \u00b7 ") }}</p>{% endif %}
 <dl>
-{% for label, value, unit, problem, lo, hi in [
-  ('Temperature', s.temp_f, '°F', s.temp_problem, s.temp_min, s.temp_max),
-  ('Humidity', s.humidity, '%', s.humidity_problem, s.humidity_min, s.humidity_max)] %}
+{% for label, value, unit, problem, target in [
+  ('Temperature', s.temp_f, '°F', s.temp_problem, s.temp_target),
+  ('Humidity', s.humidity, '%', s.humidity_problem, s.humidity_target)] %}
 <div><dt>{{ label }}</dt>
 <dd{% if s.stale %} class="old"{% endif %}><b>{% if value is none %}--{% else %}{{ '%.1f'|format(value) if unit == '°F' else '%.0f'|format(value) }}{{ unit }}{% endif %}</b>
 {% if problem %}<strong class="problem">{{ problem }}</strong>{% endif %}
-{% if lo is not none and hi is not none %}<span>Target {{ '%g'|format(lo) }}&ndash;{{ '%g'|format(hi) }}{{ unit }}</span>{% endif %}</dd></div>
+{% if target %}<span>Target {{ target }} {{ unit }}</span>{% endif %}</dd></div>
 {% endfor %}
 </dl>
+<p class="change"><a href="{{ url_for('sensor_settings') }}#sensor-{{ s.id }}">{{ "Change" if s.range or not s.animal_id else "Pick a range" }}</a></p>
 {% if s.stale %}<p class="problem">{% if s.read_at %}No reading since {{ fmt(s.read_at) }}{% else %}No reading yet{% endif %}</p>{% endif %}
 {% if s.low_battery %}<p class="problem">Battery low ({{ s.battery }}%)</p>{% endif %}
 </section>

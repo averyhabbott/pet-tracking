@@ -3,7 +3,7 @@
 {% block title %}{{ animal.name }}{% endblock %}
 {% block body %}
 <section class="hero">
-<div class="photo">{% if a.photo %}<img src="{{ url_for('photo', name=a.photo) }}" alt="">{% else %}<span class="no-photo" aria-hidden="true">{{ a.name[:1] }}</span>{% endif %}</div>
+<a class="photo" href="{{ url_for('photo_gallery', animal_id=animal.id) }}" aria-label="{{ animal.name }}'s photos">{% if a.photo %}<img src="{{ url_for('photo', name=a.photo) }}" alt="">{% else %}<span class="no-photo" aria-hidden="true">{{ a.name[:1] }}</span>{% endif %}<span class="count">{% if photos %}{{ photos|length }} photo{{ '' if photos|length == 1 else 's' }}{% else %}Add photos{% endif %}</span></a>
 <div>
 <h1>{{ animal.name }}{% if animal.retired_at %} (retired){% endif %}</h1>
 <p>{% if animal.full_name and animal.full_name != animal.name %}<span class="full">{{ animal.full_name }}</span> {% endif %}{% if animal.species %}<b>{{ animal.species }}</b> {% endif %}<span class="soft">{{ animal.morph }}</span></p>

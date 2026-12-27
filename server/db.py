@@ -1,5 +1,6 @@
 """SQLite storage. All times are UTC epoch seconds."""
 import sqlite3
+import time
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -41,6 +42,13 @@ CREATE TABLE IF NOT EXISTS care (
     notes TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS care_by_animal ON care (animal_id, kind, at);
+CREATE TABLE IF NOT EXISTS photos (
+    id INTEGER PRIMARY KEY,
+    animal_id INTEGER NOT NULL REFERENCES animals(id),
+    name TEXT NOT NULL UNIQUE,
+    added_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS photos_by_animal ON photos (animal_id, added_at);
 CREATE TABLE IF NOT EXISTS cameras (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
@@ -54,6 +62,16 @@ CREATE TABLE IF NOT EXISTS sensors (
     temp_f REAL,
     humidity REAL,
     read_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS ranges (
+    id INTEGER PRIMARY KEY,
+    animal_id INTEGER NOT NULL REFERENCES animals(id),
+    name TEXT NOT NULL COLLATE NOCASE,
+    temp_min REAL,
+    temp_max REAL,
+    humidity_min REAL,
+    humidity_max REAL,
+    UNIQUE (animal_id, name)
 );
 CREATE TABLE IF NOT EXISTS heard (
     address TEXT PRIMARY KEY,
@@ -74,13 +92,13 @@ CREATE TABLE IF NOT EXISTS outlets (
 # Added after the first release, so older databases get them at startup.
 MEAL = {"food": "TEXT NOT NULL DEFAULT ''", "food_size": "TEXT NOT NULL DEFAULT ''", "food_count": "INTEGER",
         "food_grams": "REAL"}
+LIMITS = ("temp_min", "temp_max", "humidity_min", "humidity_max")
 NEW_COLUMNS = {"events": {**MEAL, "notes": "TEXT NOT NULL DEFAULT ''"},
-               "sensors": {"address": "TEXT", "battery": "INTEGER"}, "animals": {
+               "sensors": {"address": "TEXT", "battery": "INTEGER", "range_id": "INTEGER REFERENCES ranges(id)"}, "animals": {
     **MEAL, "clean_days": "INTEGER", "weigh_days": "INTEGER", "born": "TEXT",
     "breeder": "TEXT NOT NULL DEFAULT ''", "bred": "TEXT NOT NULL DEFAULT ''", "enclosure": "TEXT NOT NULL DEFAULT ''",
     "full_name": "TEXT NOT NULL DEFAULT ''", "species": "TEXT NOT NULL DEFAULT ''",
     "morph": "TEXT NOT NULL DEFAULT ''", "sex": "TEXT NOT NULL DEFAULT ''", "photo": "TEXT",
-    "temp_min": "REAL", "temp_max": "REAL", "humidity_min": "REAL", "humidity_max": "REAL",
 }}
 DEFAULTS = {"timezone": "America/Chicago", "flip_time": "05:00", "check_in_minutes": "15"}
 
@@ -102,6 +120,16 @@ def init(path: str) -> None:
             if name not in have:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS sensor_address ON sensors (address)")
+    if "temp_min" in {r["name"] for r in con.execute("PRAGMA table_info(animals)")}:
+        # Each animal used to have a single range. It becomes one named range.
+        limits = ", ".join(LIMITS)
+        con.execute(f"INSERT INTO ranges (animal_id, name, {limits}) SELECT id, 'Enclosure', {limits} FROM animals "
+                    f"WHERE COALESCE({limits}) IS NOT NULL")
+        for column in LIMITS:
+            con.execute(f"ALTER TABLE animals DROP COLUMN {column}")
+    # animals.photo is the highlight. Before galleries it was the only photo.
+    con.execute("INSERT OR IGNORE INTO photos (animal_id, name, added_at) "
+                "SELECT id, photo, ? FROM animals WHERE photo IS NOT NULL", (int(time.time()),))
     con.executemany("INSERT OR IGNORE INTO settings VALUES (?, ?)", DEFAULTS.items())
     con.commit()
     con.close()

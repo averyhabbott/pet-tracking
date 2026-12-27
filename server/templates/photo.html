@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}{{ animal.name }}, photo {{ number }}{% endblock %}
+{% block body %}
+<header class="title"><h1>{{ animal.name }}</h1><p>Photo {{ number }} of {{ total }} &middot; <a href="{{ url_for('photo_gallery', animal_id=animal.id) }}">All photos</a></p></header>
+<img class="big-photo" src="{{ url_for('photo', name=p.name) }}" alt="{{ animal.name }}">
+<form method="post" class="actions">
+{% if p.highlight %}<b class="status">Highlight</b>{% else %}<button class="primary">Make this the highlight</button>{% endif %}
+<button name="remove" value="1" class="quiet" onclick="return confirm('Delete this photo? This can\'t be undone.')">Delete</button>
+</form>
+<p class="near">{% if before %}<a href="{{ url_for('photo_page', animal_id=animal.id, photo_id=before.id) }}">&lsaquo; Previous</a>{% else %}<span></span>{% endif %}
+{% if after %}<a href="{{ url_for('photo_page', animal_id=animal.id, photo_id=after.id) }}">Next &rsaquo;</a>{% endif %}</p>
+{% endblock %}

@@ -159,12 +159,12 @@ Modeled on SnekLog's collection page, always dark. On the Pi since 2026-12-27, w
 - **Records:** a month calendar (logged, due, overdue, and likely repeats) and the full history with filters.
 - **Care records:** cleaning, weights, sheds and notes are in the `care` table; feedings stay in `events`, so a tag's undo can't touch other care. Any entry can be added, edited or removed with a date and time. Only a "Full clean" resets the cleaning reminder.
 - **Usual meal:** each animal has one, and Fed on a tag or the web page logs it.
-- **Left out of SnekLog's features:** clutches, reports and cage cards, shopping list, photo gallery, medications.
+- **Left out of SnekLog's features:** clutches, reports and cage cards, shopping list, medications.
 - **Webcams:** every camera live and muted; tap one for high quality. go2rtc serves the player (`server/video/embed.html`), which the dashboard shows in a frame.
-- **Environment:** readings are checked against each animal's temperature and humidity range. Outlets only show their state until we know what the Govee models allow.
-- Photos are files in `/var/lib/pet-tracking/photos`, included in the nightly backup.
+- **Environment:** each animal has named temperature and humidity ranges (Bask, Enclosure, Hide and so on), kept in its settings. A sensor is assigned to an animal, then to one of that animal's ranges, and is checked against it. No range means no warnings (Avery, 2026-12-27). Outlets only show their state until we know what the Govee models allow.
+- **Photos:** each animal has a gallery with as many photos as you like. One is the highlight, shown on Home and everywhere else (`animals.photo`; the rest are in the `photos` table). Files are in `/var/lib/pet-tracking/photos`, included in the nightly backup.
 - Still to do: go2rtc setup from a script; add a camera by IP address on the web page (today its stream must already be in go2rtc's settings); Govee; the SnekLog import.
-- **SnekLog's data is the correct data.** Everything in our app so far, including feedings and refusals, is example data to be replaced by the import, which comes last.
+- **SnekLog's data is the correct data.** The eight animals' profiles, usual meals, reminders, target ranges and main photos were imported on 2026-12-27. Still to import: feedings, cleanings, sheds and weights. The feedings and refusals in our app from before then are example data to remove at that point. Keep the animals' IDs, so tags, cameras and sensors stay assigned.
 
 ## Open items
 - Tags sometimes can't reach the Pi for a short spell after joining WiFi (both tags at once, cause unknown; Pi WiFi power saving ruled out). The tags retry and buttons keep working, so this only delays an update.

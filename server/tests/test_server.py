@@ -1,5 +1,6 @@
 import io
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -314,19 +315,52 @@ class Web(unittest.TestCase):
                 self.assertEqual(self.c.get(f"/animals/1?range={span}").status_code, 200)
         self.assertIn("polyline", self.c.get("/animals/1").text)
 
-    def test_photo_is_replaced_and_checked(self):
+    def test_photos_and_the_highlight(self):
         self.add()
-        send = lambda data: self.c.post("/animals/1/photo", data=dict(photo=(io.BytesIO(data), "x.jpg")))
-        self.assertEqual(send(b"<script>").status_code, 400)
-        self.assertEqual(send(b"\xff\xd8\xff" + b"0" * 5_000_000).status_code, 413)
-        self.assertEqual(send(b"\xff\xd8\xffone" + b"0" * 500_000).status_code, 302)
-        self.assertEqual(send(b"\xff\xd8\xfftwo").status_code, 302)
-        files = os.listdir(os.path.join(self.dir.name, "photos"))
-        self.assertEqual(len(files), 1)
-        r = self.c.get(f"/photos/{files[0]}")
-        self.assertEqual((r.data, r.mimetype), (b"\xff\xd8\xfftwo", "image/jpeg"))
+        self.add("Other")
+        def send(*bodies, animal=1, **data):
+            return self.c.post(f"/animals/{animal}/photos", content_type="multipart/form-data",
+                               data=dict(data, photo=[(io.BytesIO(b), "p.jpg") for b in bodies]))
+        jpeg = lambda n: b"\xff\xd8\xff" + bytes([n]) * 50
+        folder = Path(self.dir.name) / "photos"
+        shown = lambda: re.search(r'/photos/(1-\w+\.jpg)', self.c.get("/").text)[1]
+        self.assertEqual(send(b"<svg>").status_code, 400)
+        self.assertEqual(send().status_code, 400)
+        self.assertEqual(send(jpeg(1), b"<svg>").status_code, 400)  # all or nothing
+        self.assertEqual(self.c.get("/animals/1/photos").text.count("<img"), 0)
+        self.assertEqual(send(jpeg(1), jpeg(2)).status_code, 302)
+        self.assertEqual(send(jpeg(3), batch=1).status_code, 204)
+        send(jpeg(3))  # the same photo again isn't added twice
+        self.assertEqual(self.c.get("/animals/1/photos").text.count("<img"), 3)
+        self.assertEqual(len(list(folder.iterdir())), 3)
+        first = shown()  # the first photo stays the highlight until another is picked
+        self.assertIn("3 photos", self.c.get("/animals/1").text)
+        self.c.post("/animals/1/photos/3")
+        self.assertNotEqual(shown(), first)
+        self.assertEqual(self.c.get("/animals/1/photos").text.count('aria-label="Highlight'), 1)
+        r = self.c.get(f"/photos/{first}")
+        self.assertEqual((r.data, r.mimetype), (jpeg(1), "image/jpeg"))
         r.close()
         self.assertEqual(self.c.get("/photos/../t.db").status_code, 404)
+        self.assertEqual(send(jpeg(4) + b"0" * 5_000_000).status_code, 413)
+        self.assertEqual(self.c.post("/animals/2/photos/1").status_code, 404)  # another animal's photo
+        self.c.post("/animals/1/photos/3", data=dict(remove=1))  # deleting the highlight picks another
+        self.assertTrue((folder / shown()).exists())
+        self.c.post("/animals/1/photos/1", data=dict(remove=1))
+        self.c.post("/animals/1/photos/2", data=dict(remove=1))
+        self.assertEqual(list(folder.iterdir()), [])
+        self.assertEqual(self.c.get("/").text.count("<img"), 0)
+
+    def test_an_older_single_photo_joins_the_gallery(self):
+        self.add()
+        path = os.path.join(self.dir.name, "t.db")
+        con = db.connect(path)
+        con.execute("UPDATE animals SET photo = '1-abc.jpg'")
+        con.commit()
+        con.close()
+        db.init(path)
+        db.init(path)
+        self.assertEqual(self.c.get("/animals/1/photos").text.count("<img"), 1)
 
     def test_cameras_follow_their_animal(self):
         self.add()
@@ -341,16 +375,12 @@ class Web(unittest.TestCase):
         self.assertIn("No cameras yet", self.c.get("/webcams").text)
         self.assertEqual(self.c.get("/webcams/1").status_code, 404)
 
-    def test_environment_flags_readings_outside_the_range(self):
-        base = dict(name="Noodle", interval_days=7)
-        self.assertEqual(self.c.post("/animals", data=dict(base, temp_min=90, temp_max=80)).status_code, 400)
-        self.assertEqual(self.c.post("/animals", data=dict(base, temp_min="nan")).status_code, 400)
-        self.c.post("/animals", data=dict(base, temp_min=78, temp_max=90, humidity_min=60, humidity_max=90))
+    def test_old_readings_give_no_warning(self):
+        self.add()
         self.assertIn("No temperature sensors", self.c.get("/environment").text)
-        con = db.connect(os.path.join(self.dir.name, "t.db"))
-        self.addCleanup(con.close)
-        con.execute("INSERT INTO sensors (name, animal_id, temp_f, humidity, read_at) VALUES ('Warm', 1, 95, 75, ?)", (self.now,))
-        con.commit()
+        self.c.post("/animals/1/ranges", data=dict(name="Bask", temp_min=78, temp_max=90, humidity_min=60, humidity_max=90))
+        self.hear(temp_f=95, humidity=75)
+        self.c.post("/sensors/add/aa:bb:cc:00:1a:51", data=dict(name="Warm", animal_id=1, range_id=1))
         page = self.c.get("/environment").text
         self.assertIn("Too warm", page)
         self.assertNotIn("Too dry", page)
@@ -358,6 +388,46 @@ class Web(unittest.TestCase):
         page = self.c.get("/environment").text
         self.assertNotIn("Too warm", page)
         self.assertIn("No reading since", page)
+
+    def test_named_ranges_and_their_sensors(self):
+        self.add("Pebbles")
+        self.add("Graham")
+        ranges = "/animals/1/ranges"
+        bask = dict(name="Bask", temp_min=115, temp_max=130)
+        for bad in (dict(bask, name=""), dict(bask, temp_max=90), dict(name="Bask"), dict(bask, temp_min="nan"),
+                    dict(bask, humidity_max=101)):
+            self.assertEqual(self.c.post(ranges, data=bad).status_code, 400)
+        self.assertEqual(self.c.post(ranges, data=bask).status_code, 302)
+        self.assertEqual(self.c.post(ranges, data=dict(bask, name="bask")).status_code, 400)  # the name is taken
+        self.assertEqual(self.c.post("/animals/2/ranges", data=bask).status_code, 302)  # but not for another animal
+        self.c.post(ranges, data=dict(name="Hide", temp_max=85, humidity_min=20))
+        self.hear(temp_f=123.6, humidity=10.5)
+        link, sensor = "/sensors/add/aa:bb:cc:00:1a:51", dict(name="Probe", animal_id=1)
+        self.assertEqual(self.c.post(link, data=dict(sensor, range_id=2)).status_code, 400)  # Graham's range
+        self.assertEqual(self.c.post(link, data=dict(name="Probe", animal_id="", range_id=1)).status_code, 400)
+        self.c.post(link, data=sensor)
+        text = self.c.get("/environment").text
+        self.assertNotIn("Target", text)  # no range, no warnings
+        self.assertIn("Pick a range", text)
+        self.c.post("/sensors/1", data=dict(sensor, range_id=1))
+        for page in ("/environment", "/animals/1"):
+            text = self.c.get(page).text
+            self.assertIn("Bask", text)
+            self.assertIn("Target 115\u2013130", text)
+            self.assertNotIn("Too", text)
+        self.assertIn("Sensors: Probe", self.c.get("/animals/1/edit").text)
+        self.c.post("/sensors/1", data=dict(sensor, range_id=3))
+        text = self.c.get("/environment").text
+        for part in ("Too warm", "Too dry", "Target 85 or less", "Target 20 or more"):
+            self.assertIn(part, text)
+        self.assertEqual(self.c.post("/animals/2/ranges/3", data=bask).status_code, 404)
+        self.c.post(ranges + "/3", data=dict(name="Hide", temp_max=125))
+        self.assertNotIn("Too warm", self.c.get("/environment").text)
+        self.c.post(ranges + "/3", data=dict(remove=1))
+        self.assertIn("Pick a range", self.c.get("/environment").text)
+        self.c.post("/sensors/1", data=dict(sensor, range_id=1))
+        self.c.post("/animals/1/retire")
+        self.assertNotIn("Target", self.c.get("/environment").text)
 
     def hear(self, address="aa:bb:cc:00:1a:51", name="GVH5075_1A51", **over):
         con = db.connect(os.path.join(self.dir.name, "t.db"))
@@ -433,6 +503,24 @@ class Upgrade(unittest.TestCase):
                 page = server.create_app(path).test_client().get("/")
                 self.assertIn(b"Noodle", page.data)
                 self.assertEqual(server.create_app(path).test_client().get("/animals/1").status_code, 200)
+
+    def test_single_ranges_become_named_ones(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            path = os.path.join(tmp, "old.db")
+            db.init(path)
+            con = db.connect(path)
+            for column in db.LIMITS:
+                con.execute(f"ALTER TABLE animals ADD COLUMN {column} REAL")
+            con.execute("INSERT INTO animals (name, interval_days, temp_min, temp_max) VALUES ('Noodle', 7, 80, 100)")
+            con.execute("INSERT INTO animals (name, interval_days) VALUES ('Plain', 7)")
+            con.commit()
+            con.close()
+            for _ in range(2):
+                db.init(path)
+            con = db.connect(path)
+            self.assertEqual([tuple(r) for r in con.execute("SELECT * FROM ranges")], [(1, 1, "Enclosure", 80, 100, None, None)])
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM animals").fetchone()[0], 2)
+            con.close()
 
 
 class Backup(unittest.TestCase):

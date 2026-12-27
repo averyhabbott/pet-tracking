@@ -90,23 +90,32 @@ def cameras(animal_id=None):
 
 
 def environment(now: int, animal_id=None):
-    """Latest sensor readings, checked against each animal's range, and the outlets."""
+    """Latest sensor readings, checked against the named range each sensor is assigned to, and the outlets."""
     con = get_db()
-    pick = ("LEFT JOIN animals a ON a.id = x.animal_id WHERE ? IS NULL OR x.animal_id = ? "
-            "ORDER BY COALESCE(a.name, x.name) COLLATE NOCASE, x.id")
+    pick = "WHERE ? IS NULL OR x.animal_id = ? ORDER BY COALESCE(a.name, x.name) COLLATE NOCASE, x.name COLLATE NOCASE, x.id"
     sensors = []
-    for r in con.execute("SELECT x.*, a.name AS animal, a.temp_min, a.temp_max, a.humidity_min, a.humidity_max "
-                         "FROM sensors x " + pick, (animal_id, animal_id)):
+    for r in con.execute("SELECT x.*, a.name AS animal, r.name AS range, r.temp_min, r.temp_max, r.humidity_min, r.humidity_max "
+                         "FROM sensors x LEFT JOIN animals a ON a.id = x.animal_id LEFT JOIN ranges r ON r.id = x.range_id "
+                         + pick, (animal_id, animal_id)):
         s = dict(r, stale=r["read_at"] is None or now - r["read_at"] > STALE_READING,
-                 low_battery=r["battery"] is not None and r["battery"] <= LOW_BATTERY)
+                 low_battery=r["battery"] is not None and r["battery"] <= LOW_BATTERY,
+                 titles=list(dict.fromkeys(t for t in (None if animal_id else r["animal"], r["range"], r["name"]) if t)))
         for key, column, low, high in (("temp", "temp_f", "Too cool", "Too warm"),
                                        ("humidity", "humidity", "Too dry", "Too humid")):
             v, lo, hi = r[column], r[f"{key}_min"], r[f"{key}_max"]
+            s[f"{key}_target"] = target(lo, hi)
             s[f"{key}_problem"] = None if v is None or s["stale"] else (
                 low if lo is not None and v < lo else high if hi is not None and v > hi else None)
         sensors.append(s)
-    outlets = con.execute("SELECT x.*, a.name AS animal FROM outlets x " + pick, (animal_id, animal_id)).fetchall()
+    outlets = con.execute("SELECT x.*, a.name AS animal FROM outlets x LEFT JOIN animals a ON a.id = x.animal_id "
+                          + pick, (animal_id, animal_id)).fetchall()
     return sensors, outlets
+
+
+def target(low, high) -> str | None:
+    if low is not None and high is not None:
+        return f"{low:g}\u2013{high:g}"
+    return f"{low:g} or more" if low is not None else f"{high:g} or less" if high is not None else None
 
 
 def is_int(v) -> bool:
@@ -164,6 +173,25 @@ def entry_form(kind: str, tz, keep: int) -> tuple[int, dict]:
     return at, values
 
 
+def range_form(animal_id: int, range_id=None) -> dict:
+    name = text_field("name", 40)
+    if not name:
+        abort(400, "Give the range a name, such as Bask or Hide.")
+    if get_db().execute("SELECT 1 FROM ranges WHERE animal_id = ? AND name = ? AND id IS NOT ?",
+                        (animal_id, name, range_id)).fetchone():
+        abort(400, f"There's already a range called {name}.")
+    values = {"name": name}
+    for key in ("temp", "humidity"):
+        for end in ("min", "max"):
+            values[f"{key}_{end}"] = number_field(f"{key}_{end}", 0, 200 if key == "temp" else 100)
+        low, high = values[f"{key}_min"], values[f"{key}_max"]
+        if low is not None and high is not None and low > high:
+            abort(400, "The low end of a range must be below the high end.")
+    if all(values[k] is None for k in db.LIMITS):
+        abort(400, "Enter at least one limit.")
+    return values
+
+
 def animal_form() -> dict:
     name = request.form.get("name", "").strip()
     interval = request.form.get("interval_days", type=int)
@@ -185,12 +213,6 @@ def animal_form() -> dict:
         except ValueError:
             abort(400, "Enter a valid birth date.")
     values.update(meal_fields())
-    for key in ("temp", "humidity"):
-        for end in ("min", "max"):
-            values[f"{key}_{end}"] = number_field(f"{key}_{end}", 0, 150)
-        low, high = values[f"{key}_min"], values[f"{key}_max"]
-        if low is not None and high is not None and low > high:
-            abort(400, "The low end of a range must be below the high end.")
     return values
 
 
@@ -209,6 +231,12 @@ def active_animals():
                             "ORDER BY name COLLATE NOCASE").fetchall()
 
 
+def photo_list(animal_id: int):
+    """An animal's photos: the highlight, then the newest first."""
+    return get_db().execute("SELECT p.*, p.name = a.photo AS highlight FROM photos p JOIN animals a ON a.id = p.animal_id "
+                            "WHERE p.animal_id = ? ORDER BY highlight DESC, p.added_at DESC, p.id DESC", (animal_id,)).fetchall()
+
+
 def camera_form():
     name, stream = request.form.get("name", "").strip(), request.form.get("stream", "").strip()
     if not 1 <= len(name) <= 40 or not STREAM.fullmatch(stream):
@@ -216,11 +244,20 @@ def camera_form():
     return name, stream, active_animal_id()
 
 
-def sensor_form():
+def sensor_form() -> dict:
     name = text_field("name", 40)
     if not name:
         abort(400, "Enter a name.")
-    return name, active_animal_id()
+    animal_id, range_id = active_animal_id(), request.form.get("range_id", type=int)
+    if range_id is not None and not get_db().execute("SELECT 1 FROM ranges WHERE id = ? AND animal_id = ?",
+                                                     (range_id, animal_id)).fetchone():
+        abort(400, "That range belongs to a different animal. Pick one of this animal's ranges.")
+    return dict(name=name, animal_id=animal_id, range_id=range_id)
+
+
+def range_list():
+    return get_db().execute("SELECT r.*, a.name AS animal FROM ranges r JOIN animals a ON a.id = r.animal_id "
+                            "ORDER BY a.name COLLATE NOCASE, r.animal_id, r.name").fetchall()
 
 
 def create_app(database: str) -> Flask:
@@ -474,7 +511,7 @@ def create_app(database: str) -> Flask:
     @app.get("/sensors")
     def sensor_settings():
         _, tz = rules()
-        return render_template("sensors.html", sensors=environment(int(time.time()))[0], animals=active_animals(),
+        return render_template("sensors.html", sensors=environment(int(time.time()))[0], animals=active_animals(), ranges=range_list(),
                                fmt=lambda t: feeding.format_time(t, tz))
 
     @app.get("/sensors/add")
@@ -497,11 +534,12 @@ def create_app(database: str) -> Flask:
             return redirect(url_for("sensor_settings"))
         start = request.args.get("animal", type=int)
         if request.method == "GET":
-            return render_template("sensor_add.html", h=heard, animals=active_animals(), animal_id=start)
-        name, animal_id = sensor_form()
-        con.execute("INSERT INTO sensors (name, animal_id, address, temp_f, humidity, battery, read_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)", (name, animal_id, address, heard["temp_f"], heard["humidity"],
-                                                     heard["battery"], heard["read_at"]))
+            return render_template("sensor_add.html", h=heard, animals=active_animals(), ranges=range_list(), animal_id=start)
+        values = sensor_form()
+        name, animal_id = values["name"], values["animal_id"]
+        values.update({k: heard[k] for k in ("address", "temp_f", "humidity", "battery", "read_at")})
+        con.execute(f"INSERT INTO sensors ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
+                    tuple(values.values()))
         con.commit()
         flash(f"{name} added" + (f" to {find_animal(animal_id)['name']}." if animal_id else "."))
         if start and animal_id:
@@ -513,9 +551,11 @@ def create_app(database: str) -> Flask:
         con = get_db()
         if request.form.get("remove"):
             con.execute("DELETE FROM sensors WHERE id = ?", (sensor_id,))
-        elif not con.execute("UPDATE sensors SET name = ?, animal_id = ? WHERE id = ?",
-                             (*sensor_form(), sensor_id)).rowcount:
-            abort(404)
+        else:
+            values = sensor_form()
+            if not con.execute(f"UPDATE sensors SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?",
+                               (*values.values(), sensor_id)).rowcount:
+                abort(404)
         con.commit()
         flash("Sensor removed." if request.form.get("remove") else "Saved.")
         return redirect(url_for("sensor_settings"))
@@ -556,7 +596,7 @@ def create_app(database: str) -> Flask:
         return render_template("animal.html", animal=animal, a=tile(animal, now), near=near, age=age, today=today,
                                usual=care.meal(*(animal[k] for k in db.MEAL)), months=months,
                                charts=care.charts(items, now, months, tz), days=care.by_day(items[:PET_HISTORY]), shown=PET_HISTORY,
-                               total=len(items), born=born,
+                               total=len(items), born=born, photos=photo_list(animal_id),
                                cameras=cameras(animal_id), sensors=sensors, outlets=outlets,
                                fmt=lambda t: feeding.format_time(t, tz))
 
@@ -564,7 +604,8 @@ def create_app(database: str) -> Flask:
     def edit_animal(animal_id):
         animal = find_animal(animal_id) or abort(404)
         if request.method == "GET":
-            return render_template("animal_edit.html", animal=animal)
+            return render_template("animal_edit.html", animal=animal, sensors=environment(int(time.time()), animal_id)[0],
+                                   ranges=[r for r in range_list() if r["animal_id"] == animal_id])
         con = get_db()
         values = animal_form()
         con.execute(f"UPDATE animals SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?",
@@ -573,24 +614,82 @@ def create_app(database: str) -> Flask:
         flash("Saved.")
         return redirect(url_for("animal_page", animal_id=animal_id))
 
-    @app.post("/animals/<int:animal_id>/photo")
-    def set_photo(animal_id):
+    @app.post("/animals/<int:animal_id>/ranges")
+    def add_range(animal_id):
+        find_animal(animal_id) or abort(404)
+        con, values = get_db(), dict(range_form(animal_id), animal_id=animal_id)
+        con.execute(f"INSERT INTO ranges ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
+                    tuple(values.values()))
+        con.commit()
+        flash(f"{values['name']} range added.")
+        return redirect(url_for("edit_animal", animal_id=animal_id, _anchor="ranges"))
+
+    @app.post("/animals/<int:animal_id>/ranges/<int:range_id>")
+    def edit_range(animal_id, range_id):
+        con = get_db()
+        if not con.execute("SELECT 1 FROM ranges WHERE id = ? AND animal_id = ?", (range_id, animal_id)).fetchone():
+            abort(404)
+        if request.form.get("remove"):
+            con.execute("UPDATE sensors SET range_id = NULL WHERE range_id = ?", (range_id,))
+            con.execute("DELETE FROM ranges WHERE id = ?", (range_id,))
+        else:
+            values = range_form(animal_id, range_id)
+            con.execute(f"UPDATE ranges SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?",
+                        (*values.values(), range_id))
+        con.commit()
+        flash("Range removed." if request.form.get("remove") else "Range saved.")
+        return redirect(url_for("edit_animal", animal_id=animal_id, _anchor="ranges"))
+
+    @app.get("/animals/<int:animal_id>/photos")
+    def photo_gallery(animal_id):
+        return render_template("photos.html", animal=find_animal(animal_id) or abort(404), photos=photo_list(animal_id))
+
+    @app.post("/animals/<int:animal_id>/photos")
+    def add_photos(animal_id):
         request.max_content_length = MAX_PHOTO
         animal = find_animal(animal_id) or abort(404)
-        upload = request.files.get("photo")
-        data = upload.read() if upload else b""
-        if not data.startswith(b"\xff\xd8\xff"):
-            abort(400, "Choose a JPEG photo.")
-        name = f"{animal_id}-{hashlib.sha256(data).hexdigest()[:12]}.jpg"
+        files = [f.read() for f in request.files.getlist("photo")]
+        if not files or not all(data.startswith(b"\xff\xd8\xff") for data in files):
+            abort(400, "Choose JPEG photos.")
         photos.mkdir(exist_ok=True)
-        (photos / name).write_bytes(data)
-        con = get_db()
-        con.execute("UPDATE animals SET photo = ? WHERE id = ?", (name, animal_id))
+        con, highlight = get_db(), animal["photo"]
+        for data in files:
+            name = f"{animal_id}-{hashlib.sha256(data).hexdigest()[:12]}.jpg"
+            (photos / name).write_bytes(data)
+            con.execute("INSERT OR IGNORE INTO photos (animal_id, name, added_at) VALUES (?, ?, ?)",
+                        (animal_id, name, int(time.time())))
+            highlight = highlight or name
+        con.execute("UPDATE animals SET photo = ? WHERE id = ?", (highlight, animal_id))
         con.commit()
-        if animal["photo"] and animal["photo"] != name:
-            (photos / animal["photo"]).unlink(missing_ok=True)
-        flash("Photo saved.")
-        return redirect(url_for("animal_page", animal_id=animal_id))
+        if request.form.get("batch"):  # the page's script sends them one at a time, then reloads
+            return "", 204
+        flash("Photo added." if len(files) == 1 else f"{len(files)} photos added.")
+        return redirect(url_for("photo_gallery", animal_id=animal_id))
+
+    @app.route("/animals/<int:animal_id>/photos/<int:photo_id>", methods=["GET", "POST"])
+    def photo_page(animal_id, photo_id):
+        animal = find_animal(animal_id) or abort(404)
+        rows = photo_list(animal_id)
+        at = next((i for i, r in enumerate(rows) if r["id"] == photo_id), None)
+        if at is None:
+            abort(404)
+        if request.method == "GET":
+            return render_template("photo.html", animal=animal, p=rows[at], number=at + 1, total=len(rows),
+                                   before=rows[at - 1] if at else None, after=rows[at + 1] if at + 1 < len(rows) else None)
+        con, name, highlight = get_db(), rows[at]["name"], animal["photo"]
+        remove = bool(request.form.get("remove"))
+        if remove:
+            con.execute("DELETE FROM photos WHERE id = ?", (photo_id,))
+            if highlight == name:
+                highlight = next((r["name"] for r in rows if r["id"] != photo_id), None)
+        else:
+            highlight = name
+        con.execute("UPDATE animals SET photo = ? WHERE id = ?", (highlight, animal_id))
+        con.commit()
+        if remove:
+            (photos / name).unlink(missing_ok=True)
+        flash("Photo deleted." if remove else f"This is now {animal['name']}'s highlight.")
+        return redirect(url_for("photo_gallery", animal_id=animal_id) if remove else request.path)
 
     @app.get("/photos/<name>")
     def photo(name):
@@ -605,6 +704,7 @@ def create_app(database: str) -> Flask:
             con.execute("UPDATE animals SET retired_at = NULL WHERE id = ?", (animal_id,))
         else:
             con.execute("UPDATE animals SET retired_at = ? WHERE id = ?", (int(time.time()), animal_id))
+            con.execute("UPDATE sensors SET range_id = NULL WHERE animal_id = ?", (animal_id,))
             for table in ("tags", "cameras", "sensors", "outlets"):
                 con.execute(f"UPDATE {table} SET animal_id = NULL WHERE animal_id = ?", (animal_id,))
         con.commit()
