@@ -1,0 +1,142 @@
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime, time
+from pathlib import Path
+from unittest import mock
+from zoneinfo import ZoneInfo
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import app as server
+import feeding
+
+TZ, FIVE = ZoneInfo("America/Chicago"), time(5)
+MAC = "aa:bb:cc:dd:ee:ff"
+
+
+def at(*parts):
+    return int(datetime(*parts, tzinfo=TZ).timestamp())
+
+
+class Rules(unittest.TestCase):
+    def hungry(self, now, fed, days=1):
+        return feeding.status(now, fed, None, days, FIVE, TZ).hungry
+
+    def test_daily_flips_at_five_not_midnight(self):
+        fed = at(2026, 1, 1, 20)
+        self.assertFalse(self.hungry(at(2026, 1, 2, 1), fed))
+        self.assertFalse(self.hungry(at(2026, 1, 2, 4, 59), fed))
+        self.assertTrue(self.hungry(at(2026, 1, 2, 5), fed))
+
+    def test_four_am_feeding_skips_that_days_flip(self):
+        fed = at(2026, 1, 2, 4)
+        self.assertFalse(self.hungry(at(2026, 1, 2, 5), fed))
+        self.assertTrue(self.hungry(at(2026, 1, 3, 5), fed))
+
+    def test_interval_and_never_fed(self):
+        fed = at(2026, 1, 1, 9)
+        self.assertFalse(self.hungry(at(2026, 1, 8, 4), fed, 7))
+        self.assertTrue(self.hungry(at(2026, 1, 8, 5), fed, 7))
+        self.assertTrue(self.hungry(fed, None))
+
+    def test_daylight_saving_changes(self):
+        for y, m, d in ((2026, 3, 8), (2026, 11, 1)):
+            fed = at(y, m, d - 1, 20) if d > 1 else at(2026, 10, 31, 20)
+            self.assertFalse(self.hungry(at(y, m, d, 4, 59), fed))
+            self.assertTrue(self.hungry(at(y, m, d, 5), fed))
+
+    def test_next_flip(self):
+        self.assertEqual(feeding.next_flip(at(2026, 1, 1, 4), FIVE, TZ), at(2026, 1, 1, 5))
+        self.assertEqual(feeding.next_flip(at(2026, 1, 1, 5), FIVE, TZ), at(2026, 1, 2, 5))
+
+
+class Web(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.c = server.create_app(os.path.join(self.dir.name, "t.db")).test_client()
+        self.now = at(2026, 1, 1, 12)
+        p = mock.patch.object(server.time, "time", lambda: self.now)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def add(self, name="Noodle", days=7, buttons=2):
+        self.assertEqual(self.c.post("/animals", data=dict(name=name, interval_days=days, buttons=buttons)).status_code, 302)
+
+    def sync(self, *events):
+        r = self.c.post("/api/tag/sync", json=dict(mac=MAC, board="4.2", width=400, height=300, events=list(events)))
+        self.assertEqual(r.status_code, 200)
+        return r.get_json()
+
+    def press(self, eid, kind, when=None, animal=1):
+        return dict(id=eid, type=kind, animal_id=animal, at=when)
+
+    def test_tag_registers_then_is_assigned(self):
+        self.assertIsNone(self.sync()["animal"])
+        self.assertIn(MAC.encode(), self.c.get("/tags").data)
+        self.add()
+        self.c.post(f"/tags/{MAC}", data=dict(animal_id=1))
+        a = self.sync()["animal"]
+        self.assertEqual((a["name"], a["status"]), ("Noodle", "HUNGRY"))
+
+    def test_feed_refuse_undo_and_retries(self):
+        self.add()
+        self.sync()
+        self.c.post(f"/tags/{MAC}", data=dict(animal_id=1))
+        fed = self.press("1", "fed", self.now)
+        r = self.sync(fed)
+        self.assertEqual((r["animal"]["status"], r["animal"]["due_text"]), ("FED", "Thu Jan 8"))
+        self.assertEqual(self.sync(fed)["results"][0]["result"], "duplicate")
+        self.now += 60
+        r = self.sync(self.press("2", "refused", self.now))["animal"]
+        self.assertEqual((r["status"], r["last_refused"]), ("FED", self.now))
+        self.now += 60
+        undo = self.press("3", "undo", self.now)
+        self.assertIsNone(self.sync(undo)["animal"]["last_refused"])
+        # A retried undo must not also remove the feeding.
+        r = self.sync(undo)
+        self.assertEqual((r["results"][0]["result"], r["animal"]["status"]), ("duplicate", "FED"))
+
+    def test_late_undo_leaves_newer_event(self):
+        self.add()
+        t = self.now
+        self.now += 1000
+        self.c.post("/animals/1/log", data=dict(type="fed"))
+        self.assertEqual(self.sync(self.press("9", "undo", t))["results"][0]["result"], "nothing_to_undo")
+
+    def test_bad_tag_input(self):
+        self.add(buttons=1)
+        r = self.sync(self.press("1", "refused"), self.press("2", "fed", animal=99), self.press("3", ["x"]), "junk")
+        self.assertEqual([x["result"] for x in r["results"]], ["rejected"] * 4)
+        self.assertEqual(self.c.post("/api/tag/sync", json=dict(mac="nope")).status_code, 400)
+        self.assertEqual(self.c.post("/api/tag/sync", json=[1]).status_code, 400)
+        future = self.sync(self.press("4", "fed", self.now + 9999))
+        self.assertEqual(future["results"][0]["result"], "ok")
+
+    def test_retire_keeps_history_and_frees_tag(self):
+        self.add()
+        self.sync()
+        self.c.post(f"/tags/{MAC}", data=dict(animal_id=1))
+        self.c.post("/animals/1/log", data=dict(type="fed"))
+        self.c.post("/animals/1/retire")
+        self.assertIsNone(self.sync()["animal"])
+        self.assertNotIn(b"Noodle</h2>", self.c.get("/").data)
+        self.assertIn(b"Fed Thu Jan 1, 12:00 PM", self.c.get("/animals/1").data)
+
+    def test_pages_forms_and_escaping(self):
+        self.add("<b>x</b>", 1)
+        for path in ("/", "/animals", "/animals/1", "/tags", "/settings"):
+            r = self.c.get(path)
+            self.assertEqual(r.status_code, 200, path)
+            self.assertNotIn(b"<b>x</b>", r.data)
+        self.assertEqual(self.c.get("/animals/77").status_code, 404)
+        self.assertEqual(self.c.post("/animals", data=dict(name="", interval_days=1)).status_code, 400)
+        self.assertEqual(self.c.post("/settings", data=dict(flip_time="99:00", timezone="UTC")).status_code, 400)
+        self.assertEqual(self.c.post("/settings", data=dict(flip_time="06:30", timezone="America/Denver")).status_code, 302)
+        self.assertIn(b"06:30", self.c.get("/settings").data)
+        self.assertEqual(self.c.post("/animals/1/log", data=dict(type="fed"), headers={"Origin": "http://evil.test"}).status_code, 403)
+
+
+if __name__ == "__main__":
+    unittest.main()

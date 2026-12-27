@@ -12,3 +12,10 @@ firmware-backup/
 secrets.h
 secrets.ini
 .env
+
+# Python
+.venv/
+__pycache__/
+*.db
+*.db-shm
+*.db-wal

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{% block head %}{% endblock %}
+<title>{% block title %}Feeding{% endblock %}</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<nav>
+{% for ep, label in [('dashboard', 'Feeding'), ('animals', 'Animals'), ('tags', 'Tags'), ('settings', 'Settings')] %}
+<a href="{{ url_for(ep) }}"{% if request.endpoint == ep %} aria-current="page"{% endif %}>{{ label }}</a>
+{% endfor %}
+</nav>
+<main>
+{% for m in get_flashed_messages() %}<p class="notice" role="status">{{ m }}</p>{% endfor %}
+{% block body %}{% endblock %}
+</main>
+</body>
+</html>

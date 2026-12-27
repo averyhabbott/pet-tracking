@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Animals{% endblock %}
+{% block body %}
+<h1>Animals</h1>
+<ul class="list">
+{% for a in animals %}
+<li><a href="{{ url_for('animal_page', animal_id=a.id) }}">{{ a.name }}</a>
+<span>{% if a.retired_at %}Retired{% elif a.interval_days == 1 %}Daily{% else %}Every {{ a.interval_days }} days{% endif %}</span></li>
+{% else %}<li>No animals yet.</li>{% endfor %}
+</ul>
+<h2>Add an animal</h2>
+<form method="post" class="fields">
+{% set animal = none %}{% include "_animal_fields.html" %}
+<button class="primary">Add animal</button>
+</form>
+{% endblock %}

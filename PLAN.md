@@ -12,6 +12,19 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
 - **SnekLog:** gets a downstream sync only, added later. Its API access is still pending (Avery is emailing SnekLog).
 - **No MQTT broker.** Plain HTTP is enough.
 
+### Server (`server/`)
+- Flask + waitress on port 8080, run by systemd. The database is `/var/lib/pet-tracking/pets.db`, outside the repo.
+- Install or update on the Pi: `bash server/install.sh` as the normal user.
+- Tests: `python server/tests/test_server.py`.
+- No login. Anyone on the home network can use it, so don't expose the port to the internet.
+- Timezone and the HUNGRY time are on the Settings page (defaults: America/Chicago, 5:00 AM).
+
+**Tag API:** one call, `POST /api/tag/sync`, registers the tag, checks in and sends queued presses.
+- Request: `mac`, `board`, `width`, `height`, `firmware`, `events: [{id, type, animal_id, at}]`. `type` is `fed`, `refused` or `undo`; `at` is UTC epoch seconds, or null for "now".
+- Each event `id` must be unique per tag forever (also across reboots). Resending the same `id` is safe.
+- `animal_id` is the animal the tag was showing when pressed, so queued presses survive a reassignment.
+- Response: `server_time`, `next_wake` (the next 5:00 AM, which also serves as the daily check-in), per-event `results`, and `animal` (display text and status, or null if unassigned). Drop an event from the queue once it has any result.
+
 ## Modularity requirements
 - Everything is managed from the web page, and nothing is hardcoded.
   - **Animals:** add, rename, change the interval, set one or two buttons, retire (history is kept).
@@ -89,7 +102,7 @@ Schematics, manuals and example code. Vendor PDFs are kept locally in `CrowPanel
 - [ ] Multimeter for the battery polarity check
 
 ## Build order
-1. Pi server: database, tag API, dashboard and settings web page. Test it with a simulated tag.
+1. Pi server: database, tag API, dashboard and settings web page. Written and unit-tested; still to install and check on the Pi.
 2. Tag firmware: display driver (checked against Elecrow's example code), buttons, WiFi, sleep/wake.
 3. Bring up the first tags on USB.
 4. Battery validation: polarity, sleep current, low-battery cutoff.

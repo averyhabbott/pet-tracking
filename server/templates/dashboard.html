@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block head %}<meta http-equiv="refresh" content="60">{% endblock %}
+{% block body %}
+<h1>Feeding</h1>
+<div class="cards">
+{% for a in animals %}
+<section class="card {{ a.status|lower }}">
+<h2>{{ a.name }}</h2>
+<p class="status">{{ a.status }}</p>
+<p>{% if a.last_fed_text %}Last fed {{ a.last_fed_text }}{% else %}No feedings logged{% endif %}
+{% if a.last_refused_text %}<br>Refused {{ a.last_refused_text }}{% endif %}
+{% if a.due_text %}<br>Due {{ a.due_text }}{% endif %}</p>
+<form method="post" action="{{ url_for('log_event', animal_id=a.id) }}">
+<button name="type" value="fed" class="primary">Fed</button>
+{% if a.two_buttons %}<button name="type" value="refused">Refused</button>{% endif %}
+{% if a.last_fed or a.last_refused %}<button name="type" value="undo" class="quiet" onclick="return confirm('Undo the last entry?')">Undo</button>{% endif %}
+</form>
+</section>
+{% else %}
+<p>No animals yet. <a href="{{ url_for('animals') }}">Add one</a>.</p>
+{% endfor %}
+</div>
+{% endblock %}

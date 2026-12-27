@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}{{ animal.name }}{% endblock %}
+{% block body %}
+<h1>{{ animal.name }}{% if animal.retired_at %} (retired){% endif %}</h1>
+<form method="post" class="fields">
+{% include "_animal_fields.html" %}
+<button class="primary">Save</button>
+</form>
+<h2>History</h2>
+<ul class="list">
+{% for e in events %}
+<li{% if e.undone_at %} class="undone"{% endif %}><span>{{ e.type|capitalize }} {{ fmt(e.at) }}{% if e.undone_at %} (undone){% endif %}</span>
+<span>{{ 'Web' if e.source == 'web' else 'Tag ' ~ e.source }}</span></li>
+{% else %}<li>Nothing logged yet.</li>{% endfor %}
+</ul>
+<form method="post" action="{{ url_for('retire_animal', animal_id=animal.id) }}">
+{% if animal.retired_at %}<button name="restore" value="1">Restore</button>
+{% else %}<button onclick="return confirm('Retire this animal? Its history is kept and its tags become unassigned.')">Retire</button>{% endif %}
+</form>
+{% endblock %}

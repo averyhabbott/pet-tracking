@@ -1,0 +1,7 @@
+<label>Name <input name="name" maxlength="40" required value="{{ animal.name if animal }}"></label>
+<label>Feed every (days) <input name="interval_days" type="number" min="1" max="365" required value="{{ animal.interval_days if animal else 1 }}"></label>
+<label>Buttons
+<select name="buttons">
+<option value="1">Fed only</option>
+<option value="2"{% if animal and animal.two_buttons %} selected{% endif %}>Fed and refused</option>
+</select></label>
