@@ -38,7 +38,7 @@ def describe(animal, now: int) -> dict:
     st = feeding.status(now, fed, refused, animal["interval_days"], flip, tz)
     daily = animal["interval_days"] == 1
     return {
-        "id": animal["id"], "name": animal["name"],
+        "id": animal["id"], "name": animal["name"], "display_name": feeding.plain_text(animal["name"]),
         "interval_days": animal["interval_days"], "two_buttons": bool(animal["two_buttons"]),
         "status": "HUNGRY" if st.hungry else "FED",
         "last_fed": fed, "last_fed_text": feeding.format_time(fed, tz) if fed else None,
@@ -122,7 +122,9 @@ def create_app(database: str) -> Flask:
         con.commit()
         tag = con.execute("SELECT animal_id FROM tags WHERE mac = ?", (mac,)).fetchone()
         animal = find_animal(tag["animal_id"]) if tag["animal_id"] else None
-        return jsonify(server_time=now, next_wake=feeding.next_flip(now, *rules()), results=results,
+        flip, tz = rules()
+        return jsonify(server_time=now, next_wake=feeding.next_flip(now, flip, tz), results=results,
+                       flip_minutes=flip.hour * 60 + flip.minute, tz=feeding.posix_tz(tz.key),
                        animal=describe(animal, now) if animal else None)
 
     # --- Web pages -------------------------------------------------------

@@ -98,6 +98,14 @@ class Web(unittest.TestCase):
         r = self.sync(undo)
         self.assertEqual((r["results"][0]["result"], r["animal"]["status"]), ("duplicate", "FED"))
 
+    def test_tag_gets_offline_rules_and_plain_name(self):
+        self.add("Zo\u00eb\u2019s \U0001F40D")
+        self.sync()
+        self.c.post(f"/tags/{MAC}", data=dict(animal_id=1))
+        r = self.sync()
+        self.assertEqual((r["tz"], r["flip_minutes"]), ("CST6CDT,M3.2.0,M11.1.0", 300))
+        self.assertEqual(r["animal"]["display_name"], "Zoe's ?")
+
     def test_late_undo_leaves_newer_event(self):
         self.add()
         t = self.now

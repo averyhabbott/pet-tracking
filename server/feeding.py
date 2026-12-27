@@ -1,7 +1,10 @@
 """Feeding rules. Pure functions: status is always calculated, never stored."""
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from zoneinfo import ZoneInfo
+from importlib import resources
+from pathlib import Path
+from zoneinfo import TZPATH, ZoneInfo
 
 
 @dataclass(frozen=True)
@@ -34,6 +37,28 @@ def next_flip(now: int, flip: time, tz: ZoneInfo) -> int:
         if at > now:
             return at
     raise AssertionError("unreachable")
+
+
+def posix_tz(key: str) -> str:
+    """The zone's POSIX rule (such as CST6CDT,M3.2.0,M11.1.0), which tags use while offline.
+
+    It is the last line of every version 2+ timezone file.
+    """
+    for base in TZPATH:
+        path = Path(base, key)
+        if path.is_file():
+            data = path.read_bytes()
+            break
+    else:
+        data = resources.files("tzdata").joinpath("zoneinfo", *key.split("/")).read_bytes()
+    return data.rstrip(b"\n").rsplit(b"\n", 1)[1].decode("ascii")
+
+
+def plain_text(text: str) -> str:
+    """Closest ASCII version, because the tags' fonts only have ASCII."""
+    text = text.translate({0x2018: "'", 0x2019: "'", 0x201C: '"', 0x201D: '"', 0x2013: "-", 0x2014: "-"})
+    text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return text.encode("ascii", "replace").decode("ascii")
 
 
 def format_time(epoch: int, tz: ZoneInfo) -> str:
