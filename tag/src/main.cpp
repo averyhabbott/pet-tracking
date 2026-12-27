@@ -23,7 +23,8 @@ constexpr char FIRMWARE[] = "1.0.0";
 constexpr uint16_t SERVER_PORT = 8080;
 constexpr time_t CLOCK_VALID = 1767225600;  // 2026-01-01; anything earlier means "not set"
 constexpr uint32_t LONG_PRESS_MS = 2000;
-constexpr uint32_t RETRY_SECONDS = 15 * 60;
+// Outages are usually short, so retry each minute at first, then every 15 minutes.
+constexpr uint32_t QUICK_RETRIES = 5, QUICK_RETRY_SECONDS = 60, RETRY_SECONDS = 15 * 60;
 constexpr size_t MAX_QUEUE = 40;
 
 // Saved in flash, so both survive a power cut.
@@ -55,6 +56,7 @@ Preferences prefs;
 
 RTC_DATA_ATTR int64_t nextWake = 0;
 RTC_DATA_ATTR bool online = false;  // did the last sync work?
+RTC_DATA_ATTR uint32_t failures = 0;  // failed syncs in a row
 
 time_t now() { return time(nullptr); }
 bool clockSet() { return now() >= CLOCK_VALID; }
@@ -119,7 +121,7 @@ void render() {
   }
   const bool fedOnUnsetClock = state.assigned && state.lastFed > 0 && state.lastFed < CLOCK_VALID;
   if (!state.synced || (!clockSet() && !fedOnUnsetClock)) {
-    showMessage("Can't connect", "Check the WiFi and the Pi.", "Trying every 15 minutes.");
+    showMessage("Can't connect", "Check the WiFi and the Pi.", "Trying again soon.");
     return;
   }
   AnimalView v{};
@@ -138,13 +140,17 @@ bool connectWifi() {
   if (WiFi.status() == WL_CONNECTED) return true;
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
+  // With several access points, join the strongest rather than the first one heard.
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   const uint32_t start = millis();
   while (WiFi.status() != WL_CONNECTED) {
     if (millis() - start > 15000) return false;
     delay(20);
   }
-  Serial.printf("wifi: connected in %lu ms, signal %d dBm\n", (unsigned long)(millis() - start), WiFi.RSSI());
+  Serial.printf("wifi: connected in %lu ms, access point %s, signal %d dBm\n", (unsigned long)(millis() - start),
+                WiFi.BSSIDstr().c_str(), WiFi.RSSI());
   return true;
 }
 
@@ -156,21 +162,24 @@ String lookUpServer() {
   if (!MDNS.begin("pet-tag")) return "";
   for (int i = 0; i < 3 && ip == IPAddress(); i++) ip = MDNS.queryHost(host, 2000);
   MDNS.end();
+  Serial.printf("server: lookup %s\n", ip == IPAddress() ? "failed" : ip.toString().c_str());
   return ip == IPAddress() ? String() : ip.toString();
 }
 
-// Posts to the remembered address first; looks the Pi up again if that fails.
+// The first connection after joining WiFi sometimes gets no answer, so make several
+// quick tries at the remembered address, then look the Pi up again.
 bool post(const String &body, JsonDocument &reply) {
   String address = prefs.getString("server", "");
-  for (int attempt = 0; attempt < 2; attempt++) {
-    if (attempt || address.isEmpty()) {
+  for (int attempt = 0; attempt < 5; attempt++) {
+    if (attempt == 3 || address.isEmpty()) {
       const String found = lookUpServer();
       if (found.isEmpty()) continue;
       if (found != address) prefs.putString("server", found);
       address = found;
     }
+    const uint32_t start = millis();
     HTTPClient http;
-    http.setConnectTimeout(4000);
+    http.setConnectTimeout(1500);
     http.setTimeout(6000);
     if (!http.begin(address, SERVER_PORT, "/api/tag/sync")) continue;
     http.addHeader("Content-Type", "application/json");
@@ -179,7 +188,8 @@ bool post(const String &body, JsonDocument &reply) {
         reply["server_time"].as<int64_t>() >= CLOCK_VALID) {
       return true;
     }
-    Serial.printf("server: failed (%d)\n", code);
+    Serial.printf("server: try %d to %s failed (%d) after %lu ms\n", attempt + 1, address.c_str(), code,
+                  (unsigned long)(millis() - start));
   }
   return false;
 }
@@ -266,6 +276,7 @@ void sync() {
   // With an unset clock, get the time first so queued presses are sent with real times.
   if (online && queued && !clockSet()) online = exchange(false);
   if (online) online = exchange(true);
+  failures = online ? 0 : failures + 1;
   Serial.printf("sync: %s, %u waiting\n", online ? "ok" : "FAILED", (unsigned)queued);
 }
 
@@ -334,7 +345,7 @@ void sleepNow() {
   }
   int64_t seconds = nextWake - now();
   if (!online || !clockSet()) {
-    seconds = RETRY_SECONDS;
+    seconds = failures <= QUICK_RETRIES ? QUICK_RETRY_SECONDS : RETRY_SECONDS;
     if (clockSet() && state.assigned && !hungry()) seconds = min<int64_t>(seconds, dueTime() - now());
   }
   seconds = constrain(seconds, (int64_t)5, (int64_t)26 * 3600);
@@ -357,7 +368,7 @@ void preview() {
   showAnimal({"Gecko", false, fed, 0, 0, true, "OFFLINE"});
   showAnimal({"Gecko", true, 0, 0, 0, true, nullptr});
   showMessage("New tag", "AA:BB:CC:DD:EE:FF", "Assign it on the web page,", "then press a button.");
-  showMessage("Can't connect", "Check the WiFi and the Pi.", "Trying every 15 minutes.");
+  showMessage("Can't connect", "Check the WiFi and the Pi.", "Trying again soon.");
   Serial.println("PREVIEW DONE");
 }
 #endif

@@ -19,11 +19,16 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
 - No login. Anyone on the home network can use it, so don't expose the port to the internet.
 - Timezone and the HUNGRY time are on the Settings page (defaults: America/Chicago, 5:00 AM).
 
+**Tag firmware (`tag/`):** built per screen size from the same source. WiFi details and the Pi's hostname come from `.env` at build time (see `.env.example`).
+- Finds the Pi by hostname once, then remembers its IP and looks it up again only if that stops answering.
+- Joins the strongest access point, because the house has a mesh with one network name.
+- `preview_213` and `preview_42` builds print sample screens over USB for checking layouts.
+
 **Tag API:** one call, `POST /api/tag/sync`, registers the tag, checks in and sends queued presses.
 - Request: `mac`, `board`, `width`, `height`, `firmware`, `events: [{id, type, animal_id, at}]`. `type` is `fed`, `refused` or `undo`; `at` is UTC epoch seconds, or null for "now".
 - Each event `id` must be unique per tag forever (also across reboots). Resending the same `id` is safe.
 - `animal_id` is the animal the tag was showing when pressed, so queued presses survive a reassignment.
-- Response: `server_time`, `next_wake` (the next 5:00 AM, which also serves as the daily check-in), per-event `results`, and `animal` (display text and status, or null if unassigned). Drop an event from the queue once it has any result.
+- Response: `server_time`, `next_wake` (the next 5:00 AM, which also serves as the daily check-in), per-event `results`, `tz` and `flip_minutes` (so a tag can work out its status offline), and `animal` (display text and status, or null if unassigned). Drop an event from the queue once it has any result.
 
 ## Modularity requirements
 - Everything is managed from the web page, and nothing is hardcoded.
@@ -38,7 +43,7 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
 - **Due date:** the date of the last feeding plus N days. Daily feeders use N = 1.
 - **5:00 AM flip:** on or after the due date, the display shows HUNGRY at 5:00 AM, unless a feeding was already logged that day.
   - Purpose: no false HUNGRY at 1 AM bedtime, and a 4 AM feeding skips that day's flip.
-- **Buttons:**
+- **Buttons:** (Menu = FED, Exit = REFUSED, rotary press = check in now)
   - **FED:** logs a feeding.
   - **REFUSED:** two-button animals only. Logs a refusal; the due date does not change (option C).
   - **Long press on FED (about 2 s):** undoes the last event.
@@ -52,7 +57,8 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
   - a button press
   - 5:00 AM on the due date
   - a daily check-in (time sync and config changes)
-- Button presses made while offline are queued and sent when the tag reconnects.
+- Button presses made while offline are queued and sent when the tag reconnects. The tag shows NOT SENT and retries every minute for 5 minutes, then every 15 minutes.
+- A feeding logged on the web page or another tag doesn't show on a sleeping tag until its next check-in. The server sets that time (`next_wake`), so it can be made more frequent without reflashing.
 
 ## Hardware
 | Item | Status | Notes |
@@ -104,7 +110,7 @@ Schematics, manuals and example code. Vendor PDFs are kept locally in `CrowPanel
 
 ## Build order
 1. Pi server: database, tag API, dashboard and settings web page. Done: installed and running on the Pi (2026-12-26).
-2. Tag firmware: display driver (checked against Elecrow's example code), buttons, WiFi, sleep/wake.
+2. Tag firmware: display driver, buttons, WiFi, sleep/wake. Written and flashed to both boards (2026-12-26); check-ins work. Still to check: button presses, offline queue and the 5:00 AM wake.
 3. Bring up the first tags on USB.
 4. Battery validation: polarity, sleep current, low-battery cutoff.
 5. Order the remaining tags. Buy them all in one batch to avoid hardware variation.
@@ -112,6 +118,7 @@ Schematics, manuals and example code. Vendor PDFs are kept locally in `CrowPanel
 7. SnekLog sync.
 
 ## Open items
+- Tags sometimes can't reach the Pi for a short spell after joining WiFi (both tags at once, cause unknown; Pi WiFi power saving ruled out). The tags retry, so this only delays an update.
 - Which display driver each board has. Elecrow ships two incompatible command sets per size, so the firmware must support whichever we have, and future batches may differ.
   - 2.13": SSD1680Z or JD79661 (Elecrow's `arduino-v1.2` code uses a different command set from its original SSD1680 code). Ours is the v1.2 (non-SSD1680) type, so most likely JD79661: BUSY idles high and it refreshes with that command set.
   - 4.2": SSD1683, or a different driver on boards with a green round sticker on the back. Ours is the green-sticker type: its factory firmware exactly matches Elecrow's image for that variant. Use the `arduino_A_green_circular_sticker_on_the_back` example code.
