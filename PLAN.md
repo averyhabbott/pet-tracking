@@ -26,6 +26,7 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
 
 **Tag API:** one call, `POST /api/tag/sync`, registers the tag, checks in and sends queued presses.
 - Request: `mac`, `board`, `width`, `height`, `firmware`, `events: [{id, type, animal_id, at}]`. `type` is `fed`, `refused` or `undo`; `at` is UTC epoch seconds, or null for "now".
+- An `undo` names its entry with `undo_id` (the event `id`, if it was still queued) or `undo_type` and `undo_at`. The server removes that entry or nothing, so an undo can't hit an older feeding if the entry was already undone on the web page. Without these it removes the latest entry.
 - Each event `id` must be unique per tag forever (also across reboots). Resending the same `id` is safe.
 - `animal_id` is the animal the tag was showing when pressed, so queued presses survive a reassignment.
 - Response: `server_time`, `next_wake` (the next check-in or the HUNGRY time, whichever is sooner), per-event `results`, `tz` and `flip_minutes` (so a tag can work out its status offline), and `animal` (display text and status, or null if unassigned). Drop an event from the queue once it has any result.

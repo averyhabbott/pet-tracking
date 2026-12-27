@@ -117,7 +117,12 @@ def create_app(database: str) -> Flask:
                 animal = find_animal(aid) if is_int(aid) and 0 < aid < 2**63 else None
                 if animal and isinstance(eid, str) and 0 < len(eid) <= 64:
                     at = min(at, now) if is_int(at) and at > 0 else now
-                    result = db.record(con, animal, e.get("type"), at, mac, f"{mac}/{eid}")
+                    undo_id, undo_type, undo_at = e.get("undo_id"), e.get("undo_type"), e.get("undo_at")
+                    result = db.record(
+                        con, animal, e.get("type"), at, mac, f"{mac}/{eid}",
+                        undo_id=f"{mac}/{undo_id}" if isinstance(undo_id, str) and undo_id else None,
+                        undo_entry=(undo_type, undo_at) if isinstance(undo_type, str) and is_int(undo_at)
+                        and 0 < undo_at < 2**63 else None)
             results.append({"id": eid, "result": result})
         con.commit()
         tag = con.execute("SELECT animal_id FROM tags WHERE mac = ?", (mac,)).fetchone()

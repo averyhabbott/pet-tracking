@@ -122,6 +122,27 @@ class Web(unittest.TestCase):
         self.c.post("/animals/1/log", data=dict(type="fed"))
         self.assertEqual(self.sync(self.press("9", "undo", t))["results"][0]["result"], "nothing_to_undo")
 
+    def test_undo_removes_only_the_named_entry(self):
+        self.add()
+        self.sync(self.press("1", "fed", self.now))
+        first = self.now
+        self.now += 100
+        self.sync(self.press("2", "fed", self.now))
+        by_time = dict(self.press("3", "undo", self.now), undo_type="fed", undo_at=self.now)
+        self.c.post("/animals/1/log", data=dict(type="undo"))
+        # Already undone on the web page, so the older feeding must stay.
+        self.assertEqual(self.sync(by_time)["results"][0]["result"], "nothing_to_undo")
+        by_time = dict(self.press("4", "undo", self.now), undo_type="fed", undo_at=first)
+        self.assertEqual(self.sync(by_time)["results"][0]["result"], "ok")
+
+    def test_undo_by_id_works_when_the_tag_clock_is_ahead(self):
+        self.add()
+        fed = self.press("1", "fed", self.now + 5)  # the server moves this back to its own time
+        undo = dict(self.press("2", "undo", self.now + 6), undo_id="1", undo_type="fed", undo_at=self.now + 5)
+        self.assertEqual([r["result"] for r in self.sync(fed, undo)["results"]], ["ok", "ok"])
+        again = dict(self.press("3", "undo", self.now + 7), undo_id="1")
+        self.assertEqual(self.sync(again)["results"][0]["result"], "nothing_to_undo")
+
     def test_bad_tag_input(self):
         self.add(buttons=1)
         r = self.sync(self.press("1", "refused"), self.press("2", "fed", animal=99), self.press("3", ["x"]), "junk")

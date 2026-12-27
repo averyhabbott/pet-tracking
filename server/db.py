@@ -60,17 +60,28 @@ def last_event(con, animal_id: int, kind: str) -> int | None:
                        "AND undone_at IS NULL", (animal_id, kind)).fetchone()[0]
 
 
-def record(con, animal, kind: str, at: int, source: str, client_id: str | None = None) -> str:
-    """Apply fed/refused/undo. Safe to repeat with the same client_id."""
+def record(con, animal, kind: str, at: int, source: str, client_id: str | None = None,
+           undo_id: str | None = None, undo_entry: tuple[str, int] | None = None) -> str:
+    """Apply fed/refused/undo. Safe to repeat with the same client_id.
+
+    An undo can name its entry, by client_id or by (type, at). It then removes that entry
+    or nothing. Otherwise it removes the latest one.
+    """
     if client_id and con.execute("SELECT 1 FROM events WHERE client_id = ? OR undo_client_id = ?",
                                  (client_id, client_id)).fetchone():
         return "duplicate"
     if kind == "undo":
+        if undo_id:
+            match, args = "client_id = ?", (undo_id,)
+        elif undo_entry:
+            match, args = "type = ? AND at = ?", undo_entry
+        else:
+            match, args = "at <= ?", (at,)
         # Bounded by time so a late, queued undo can't remove a newer event.
         cur = con.execute(
             "UPDATE events SET undone_at = ?, undo_client_id = ? WHERE id = ("
-            "SELECT id FROM events WHERE animal_id = ? AND undone_at IS NULL AND at <= ? "
-            "ORDER BY at DESC, id DESC LIMIT 1)", (at, client_id, animal["id"], at))
+            "SELECT id FROM events WHERE animal_id = ? AND undone_at IS NULL AND " + match +
+            " ORDER BY at DESC, id DESC LIMIT 1)", (at, client_id, animal["id"], *args))
         return "ok" if cur.rowcount else "nothing_to_undo"
     if kind not in ("fed", "refused") or (kind == "refused" and not animal["two_buttons"]):
         return "rejected"

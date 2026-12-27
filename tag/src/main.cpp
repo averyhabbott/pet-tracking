@@ -23,7 +23,7 @@
 #include "screens.h"
 #include "secrets.h"
 
-constexpr char FIRMWARE[] = "1.3.0";
+constexpr char FIRMWARE[] = "1.3.1";
 constexpr uint16_t SERVER_PORT = 8080;
 constexpr time_t CLOCK_VALID = 1767225600;  // 2026-01-01; anything earlier means "not set"
 constexpr uint32_t MENU_TIMEOUT_MS = 30000;
@@ -57,6 +57,10 @@ struct Event {
   char type[8];
   int32_t animalId;
   int64_t at;  // 0 = unknown; below CLOCK_VALID = seconds on the unset clock
+  // For an undo, the entry to remove. The id is only set if that entry is still waiting here.
+  char undoId[24];
+  char undoType[8];
+  int64_t undoAt;
 };
 constexpr uint32_t STATE_VERSION = 2;
 
@@ -94,8 +98,8 @@ void saveState() {
 }
 
 void saveQueue() {
-  if (queued) prefs.putBytes("queue", queue, queued * sizeof(Event));
-  else prefs.remove("queue");
+  if (queued) prefs.putBytes("events", queue, queued * sizeof(Event));
+  else prefs.remove("events");
 }
 
 void load() {
@@ -104,9 +108,9 @@ void load() {
     memset(&state, 0, sizeof state);
     state.version = STATE_VERSION;
   }
-  const size_t size = prefs.getBytesLength("queue");
+  const size_t size = prefs.getBytesLength("events");
   if (size && size <= sizeof queue && size % sizeof(Event) == 0) {
-    queued = prefs.getBytes("queue", queue, size) / sizeof(Event);
+    queued = prefs.getBytes("events", queue, size) / sizeof(Event);
   }
   if (state.tz[0]) {
     setenv("TZ", state.tz, 1);
@@ -309,6 +313,11 @@ String requestBody(bool sendEvents) {
     e["animal_id"] = queue[i].animalId;
     if (queue[i].at) e["at"] = queue[i].at;
     else e["at"] = nullptr;
+    if (queue[i].undoId[0]) e["undo_id"] = queue[i].undoId;
+    if (queue[i].undoAt) {
+      e["undo_type"] = queue[i].undoType;
+      e["undo_at"] = queue[i].undoAt;
+    }
   }
   String body;
   serializeJson(doc, body);
@@ -374,6 +383,13 @@ bool finishSync() {
 // --- Buttons ---------------------------------------------------------------
 bool isDown(int pin) { return digitalRead(pin) == LOW; }
 
+// The entry an undo removes. False if there is none.
+bool lastEntry(const char *&type, int64_t &at) {
+  type = state.lastRefused > state.lastFed ? "refused" : "fed";
+  at = max(state.lastFed, state.lastRefused);
+  return state.assigned && at;
+}
+
 void record(const char *type) {
   if (queued == MAX_QUEUE) memmove(queue, queue + 1, --queued * sizeof(Event));
   Event &e = queue[queued++];
@@ -385,6 +401,15 @@ void record(const char *type) {
   strlcpy(e.type, type, sizeof e.type);
   e.animalId = state.animalId;
   e.at = max<int64_t>(1, now());
+  const char *undoType;
+  if (!strcmp(type, "undo") && lastEntry(undoType, e.undoAt)) {
+    strlcpy(e.undoType, undoType, sizeof e.undoType);
+    for (size_t i = 0; i + 1 < queued; i++) {
+      if (queue[i].animalId == e.animalId && queue[i].at == e.undoAt && !strcmp(queue[i].type, undoType)) {
+        strlcpy(e.undoId, queue[i].id, sizeof e.undoId);
+      }
+    }
+  }
   saveQueue();
   applyLocally(e);
   Serial.printf("button: %s\n", type);
@@ -447,9 +472,10 @@ void showTagInfo() {
 
 // Says what an undo would remove, such as "Undo fed, 9:12 PM". False if there's nothing to undo.
 bool undoLabel(char *out, size_t size) {
-  const time_t last = max(state.lastFed, state.lastRefused), today = now();
-  if (!state.assigned || !last) return false;
-  const char *type = state.lastRefused > state.lastFed ? "refused" : "fed";
+  const char *type;
+  int64_t at;
+  if (!lastEntry(type, at)) return false;
+  const time_t last = at, today = now();
   tm t, n;
   localtime_r(&last, &t);
   localtime_r(&today, &n);
