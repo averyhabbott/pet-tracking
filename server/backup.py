@@ -1,11 +1,13 @@
 """Back up the database to a private git repo, or restore a copy.
 
   backup.py                        dump the database, commit it and push it
-  backup.py restore <sql> <db>     rebuild a database from a dump (never overwrites)
+  backup.py restore <sql> <db>     rebuild a database from a dump (never overwrites),
+                                   with the photos folder next to the dump, if there is one
 
 setup_backup.sh creates the repo folder and the nightly timer.
 """
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -19,6 +21,10 @@ DUMP = "pets.sql"
 
 def stamp_file(database: str) -> Path:
     return Path(database).with_name("last-backup")
+
+
+def photo_dir(database: str) -> Path:
+    return Path(database).with_name("photos")
 
 
 def last_success(database: str) -> int | None:
@@ -48,6 +54,9 @@ def restore(sql_file: str, database: str) -> None:
     target = Path(database)
     if target.exists():
         raise FileExistsError(f"{target} already exists. Move it away first.")
+    photos, new_photos = Path(sql_file).with_name("photos"), photo_dir(database)
+    if photos.is_dir() and photos.resolve() != new_photos.resolve():
+        shutil.copytree(photos, new_photos)  # fails if the folder is already there
     with closing(sqlite3.connect(":memory:")) as copy:
         copy.executescript(Path(sql_file).read_text(encoding="utf-8"))
         check(copy)
@@ -64,8 +73,13 @@ def backup(database: str, repo: str) -> None:
     with tempfile.NamedTemporaryFile("w", dir=repo, delete=False, encoding="utf-8", newline="\n") as f:
         f.write(text)
     os.replace(f.name, Path(repo) / DUMP)
-    git("add", DUMP)
-    if git("status", "--porcelain", DUMP):
+    # The repo's copy follows the live folder; replaced photos stay in its history.
+    saved = Path(repo) / "photos"
+    shutil.rmtree(saved, ignore_errors=True)
+    if photo_dir(database).is_dir():
+        shutil.copytree(photo_dir(database), saved)
+    git("add", "-A")
+    if git("status", "--porcelain"):
         git("-c", "user.name=pet-tracking", "-c", "user.email=pet-tracking@localhost",
             "commit", "-q", "-m", time.strftime("Backup %Y-%m-%d %H:%M"))
     # Also sends commits left over from an earlier failed push.

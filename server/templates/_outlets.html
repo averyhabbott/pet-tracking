@@ -1,0 +1,6 @@
+<ul class="list outlets">
+{% for o in outlets %}
+<li><span>{{ o.name }}{% if o.animal and not animal %} <span class="soft">{{ o.animal }}</span>{% endif %}</span>
+<span class="switch{% if o.is_on %} on{% endif %}">{{ 'Unknown' if o.is_on is none else 'On' if o.is_on else 'Off' }}</span></li>
+{% endfor %}
+</ul>

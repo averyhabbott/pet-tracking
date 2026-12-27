@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% block title %}Calendar{% endblock %}
+{% block body %}
+{% set month = first.strftime('%Y-%m') %}
+<header class="title"><h1>{{ first.strftime('%B %Y') }}</h1>
+<span class="links"><a class="button" href="{{ url_for('calendar', month=before) }}" aria-label="Previous month">&lsaquo;</a><a class="button" href="{{ url_for('calendar') }}">Today</a><a class="button" href="{{ url_for('calendar', month=after) }}" aria-label="Next month">&rsaquo;</a></span></header>
+<div class="panel cal">
+<div class="month">
+{% for name in ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] %}<span class="dow">{{ name }}</span>{% endfor %}
+{% for week in weeks %}{% for d in week %}
+<a href="{{ url_for('calendar', month=month, day=d.date.isoformat()) }}#day" class="{{ 'today ' if d.today }}{{ 'out ' if not d.in_month }}"{% if d.date == day.date %} aria-current="date"{% endif %}>
+<span class="num">{{ d.date.day }}</span>
+{% for c in d.chips[:3] %}<span class="chip {{ c.group }} {{ c.state }}" title="{{ c.title }}">{{ ui.icon(c.group) }}<span>{{ c.text }}</span></span>{% endfor %}
+{% if d.chips|length > 3 %}<span class="more">+{{ d.chips|length - 3 }}<span> more</span></span>{% endif %}
+</a>
+{% endfor %}{% endfor %}
+</div>
+<section class="side" id="day">
+<h2>{{ day.text }}{% if day.today %} <em>Today</em>{% endif %}</h2>
+{% if day.planned %}<h3>{{ 'Overdue and due' if day.today else 'Birthday' if day.planned[0].state == 'birthday' and day.planned|length == 1 else 'Coming up' }}</h3>
+<ul>{% for p in day.planned %}
+<li><span class="mark {{ p.group }}">{{ ui.icon(p.group) }}</span>{{ ui.thumb(p.photo, p.animal) }}
+<span class="what"><b>{{ p.animal }}</b><span class="{{ 'late' if p.state == 'overdue' else 'soft' }}">{{ p.label }} &middot; {{ p.text }}</span></span>
+{% if p.state in ('due', 'overdue') and day.today %}<a class="button" href="{{ ui.log_url(p.kind, p.animal_id) }}" aria-label="Log {{ p.label|lower }} for {{ p.animal }}">Log</a>{% endif %}</li>
+{% endfor %}</ul>{% endif %}
+{% if day.logged %}<h3>Logged</h3><ul>{% for e in day.logged %}
+<li><span class="mark {{ e.group }}{% if e.kind == 'refused' %} refused{% endif %}">{{ ui.icon(e.group) }}</span>{{ ui.thumb(e.photo, e.animal) }}
+<span class="what"><b>{{ e.animal }}</b><span class="soft">{{ e.title }}{% if e.extra %} &middot; {{ e.extra }}{% endif %} &middot; {{ e.time }}</span></span>
+<a class="edit" href="{{ url_for('edit_entry', src=e.src, entry_id=e.id) }}" aria-label="Edit {{ e.animal }}: {{ e.summary }}">{{ ui.icon('edit') }}</a></li>
+{% endfor %}</ul>{% endif %}
+{% if not day.planned and not day.logged %}<p class="soft">Nothing on this day.</p>{% endif %}
+</section>
+</div>
+<p class="legend"><span class="chip feed logged">Logged</span><span class="chip feed refused">Refused</span><span class="chip feed due">Due</span><span class="chip feed overdue">Overdue</span><span class="chip feed likely">Likely, if done on time</span></p>
+{% endblock %}

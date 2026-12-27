@@ -1,0 +1,17 @@
+{% for s in sensors %}
+<section class="env{% if s.temp_problem or s.humidity_problem %} alert{% endif %}">
+<h2>{{ s.name if animal else s.animal or s.name }}</h2>
+{% if not animal and s.animal and s.animal != s.name %}<p class="soft">{{ s.name }}</p>{% endif %}
+<dl>
+{% for label, value, unit, problem, lo, hi in [
+  ('Temperature', s.temp_f, '°F', s.temp_problem, s.temp_min, s.temp_max),
+  ('Humidity', s.humidity, '%', s.humidity_problem, s.humidity_min, s.humidity_max)] %}
+<div><dt>{{ label }}</dt>
+<dd{% if s.stale %} class="old"{% endif %}><b>{% if value is none %}--{% else %}{{ '%.1f'|format(value) if unit == '°F' else '%.0f'|format(value) }}{{ unit }}{% endif %}</b>
+{% if problem %}<strong class="problem">{{ problem }}</strong>{% endif %}
+{% if lo is not none and hi is not none %}<span>Target {{ '%g'|format(lo) }}&ndash;{{ '%g'|format(hi) }}{{ unit }}</span>{% endif %}</dd></div>
+{% endfor %}
+</dl>
+{% if s.stale %}<p class="problem">{% if s.read_at %}No reading since {{ fmt(s.read_at) }}{% else %}No reading yet{% endif %}</p>{% endif %}
+</section>
+{% endfor %}

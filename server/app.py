@@ -1,19 +1,29 @@
 """Pet feeding server: tag API, dashboard and settings pages."""
+import hashlib
 import os
 import re
 import time
-from datetime import time as clock
+from datetime import date, datetime, time as clock, timedelta
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, available_timezones
 
-from flask import Flask, abort, current_app, flash, g, jsonify, redirect, render_template, request, url_for
+from flask import (Flask, abort, current_app, flash, g, jsonify, redirect, render_template, request,
+                   send_from_directory, url_for)
 
 import backup
+import care
 import db
 import feeding
 
 MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
 MAX_EVENTS = 200
+HISTORY_PAGE = 150
+PET_HISTORY = 15
+MAX_PHOTO = 4 * 1024 * 1024
+STALE_READING = 30 * 60
+STREAM = re.compile(r"[a-z0-9_-]{1,40}")
+SEXES = ("", "Male", "Female")
+BRED = ("", "Captive bred", "Wild caught")
 BACKUP_LATE = 60 * 60 * 60  # 2.5 days, so one missed night doesn't warn
 
 
@@ -50,16 +60,156 @@ def describe(animal, now: int) -> dict:
     }
 
 
+def tile(animal, now: int) -> dict:
+    """describe(), plus what only the web pages show."""
+    flip, tz = rules()
+    a = describe(animal, now)
+    today = feeding.local(now, tz).date()
+    days_ago = lambda at: care.ago((today - feeding.local(at, tz).date()).days) if at else None
+    weight = get_db().execute("SELECT grams FROM care WHERE animal_id = ? AND kind = 'weight' "
+                              "ORDER BY at DESC, id DESC LIMIT 1", (animal["id"],)).fetchone()
+    about = [animal["full_name"], animal["morph"] or animal["species"]]
+    a.update(photo=animal["photo"], sex=animal["sex"],
+             about=" \u00b7 ".join(t for t in about if t and t != animal["name"]),
+             weight=care.grams(weight["grams"]) if weight else None,
+             ate=days_ago(a["last_fed"]), refused=days_ago(a["last_refused"]),
+             tasks=care.tasks(get_db(), animal, now, flip, tz))
+    a["feed"] = a["tasks"][0]
+    a["chips"] = [t for t in a["tasks"][1:] if care.needs(t)]
+    return a
+
+
+def cameras(animal_id=None):
+    return get_db().execute(
+        "SELECT c.*, a.name AS animal FROM cameras c LEFT JOIN animals a ON a.id = c.animal_id "
+        "WHERE ? IS NULL OR c.animal_id = ? ORDER BY COALESCE(a.name, c.name) COLLATE NOCASE, c.id",
+        (animal_id, animal_id)).fetchall()
+
+
+def environment(now: int, animal_id=None):
+    """Latest sensor readings, checked against each animal's range, and the outlets."""
+    con = get_db()
+    pick = ("LEFT JOIN animals a ON a.id = x.animal_id WHERE ? IS NULL OR x.animal_id = ? "
+            "ORDER BY COALESCE(a.name, x.name) COLLATE NOCASE, x.id")
+    sensors = []
+    for r in con.execute("SELECT x.*, a.name AS animal, a.temp_min, a.temp_max, a.humidity_min, a.humidity_max "
+                         "FROM sensors x " + pick, (animal_id, animal_id)):
+        s = dict(r, stale=r["read_at"] is None or now - r["read_at"] > STALE_READING)
+        for key, column, low, high in (("temp", "temp_f", "Too cool", "Too warm"),
+                                       ("humidity", "humidity", "Too dry", "Too humid")):
+            v, lo, hi = r[column], r[f"{key}_min"], r[f"{key}_max"]
+            s[f"{key}_problem"] = None if v is None or s["stale"] else (
+                low if lo is not None and v < lo else high if hi is not None and v > hi else None)
+        sensors.append(s)
+    outlets = con.execute("SELECT x.*, a.name AS animal FROM outlets x " + pick, (animal_id, animal_id)).fetchall()
+    return sensors, outlets
+
+
 def is_int(v) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
-def animal_form():
+def text_field(key: str, limit: int) -> str:
+    text = request.form.get(key, "").strip()
+    if len(text) > limit:
+        abort(400, f"Keep the {key.replace('_', ' ')} under {limit} characters.")
+    return text
+
+
+def number_field(key: str, low: float, high: float, kind=float, required=False):
+    text = request.form.get(key, "").strip()
+    if not text and not required:
+        return None
+    try:
+        value = kind(text)
+    except ValueError:
+        value = None
+    if value is None or not low <= value <= high:  # also catches nan
+        abort(400, f"The {key.replace('_', ' ')} must be a number from {low} to {high:,}.")
+    return value
+
+
+def meal_fields() -> dict:
+    return {"food": text_field("food", 80), "food_size": text_field("food_size", 40),
+            "food_count": number_field("food_count", 1, 1000, int),
+            "food_grams": number_field("food_grams", 0.1, 100_000)}
+
+
+def entry_form(kind: str, tz, keep: int) -> tuple[int, dict]:
+    """A log form's time and details. keep is used when the minute wasn't changed, so its seconds survive."""
+    try:
+        when = datetime.fromisoformat(request.form.get("at", "")).replace(tzinfo=tz)
+        at = int(when.timestamp())
+    except (ValueError, OSError, OverflowError):
+        abort(400, "Enter a valid date and time.")
+    if at // 60 == keep // 60:
+        at = keep
+    if at > time.time() or when.year < 1990:
+        abort(400, "The date and time can't be in the future.")
+    values = {"notes": text_field("notes", 500)}
+    if care.KINDS[kind][1] == "feed":
+        values.update(meal_fields())
+    elif kind == "weight":
+        values["grams"] = number_field("grams", 0.1, 1_000_000, required=True)
+    elif kind in care.TYPES:
+        values["detail"] = request.form.get("detail", "")
+        if values["detail"] not in care.TYPES[kind]:
+            abort(400, "Choose a type from the list.")
+    elif not values["notes"]:
+        abort(400, "Write a note first.")
+    return at, values
+
+
+def animal_form() -> dict:
     name = request.form.get("name", "").strip()
     interval = request.form.get("interval_days", type=int)
     if not 1 <= len(name) <= 40 or interval is None or not 1 <= interval <= 365:
         abort(400, "Enter a name (up to 40 characters) and an interval of 1 to 365 days.")
-    return name, interval, int(request.form.get("buttons") == "2")
+    values = dict(name=name, interval_days=interval, two_buttons=int(request.form.get("buttons") == "2"),
+                  sex=request.form.get("sex", ""))
+    values["bred"] = request.form.get("bred", "")
+    if values["sex"] not in SEXES or values["bred"] not in BRED:
+        abort(400, "Choose sex and origin from their lists.")
+    for key in ("full_name", "species", "morph", "breeder", "enclosure"):
+        values[key] = text_field(key, 80)
+    for key in ("clean_days", "weigh_days"):
+        values[key] = number_field(key, 1, 3650, int)
+    values["born"] = request.form.get("born", "").strip() or None
+    if values["born"]:
+        try:
+            values["born"] = date.fromisoformat(values["born"]).isoformat()
+        except ValueError:
+            abort(400, "Enter a valid birth date.")
+    values.update(meal_fields())
+    for key in ("temp", "humidity"):
+        for end in ("min", "max"):
+            values[f"{key}_{end}"] = number_field(f"{key}_{end}", 0, 150)
+        low, high = values[f"{key}_min"], values[f"{key}_max"]
+        if low is not None and high is not None and low > high:
+            abort(400, "The low end of a range must be below the high end.")
+    return values
+
+
+def active_animal_id():
+    """The animal picked in a form, or None for unassigned."""
+    animal_id = request.form.get("animal_id", type=int)
+    if animal_id is not None:
+        animal = find_animal(animal_id)
+        if not animal or animal["retired_at"]:
+            abort(400, "Choose an active animal.")
+    return animal_id
+
+
+def active_animals():
+    return get_db().execute("SELECT * FROM animals WHERE retired_at IS NULL "
+                            "ORDER BY name COLLATE NOCASE").fetchall()
+
+
+def camera_form():
+    name, stream = request.form.get("name", "").strip(), request.form.get("stream", "").strip()
+    if not 1 <= len(name) <= 40 or not STREAM.fullmatch(stream):
+        abort(400, "Enter a name, and a stream name using only a-z, 0-9, - and _.")
+    return name, stream, active_animal_id()
 
 
 def create_app(database: str) -> Flask:
@@ -67,6 +217,14 @@ def create_app(database: str) -> Flask:
     # Only signs one-time notices, so a new key at each start is fine.
     app.config.update(DATABASE=database, SECRET_KEY=os.urandom(32), MAX_CONTENT_LENGTH=256 * 1024)
     db.init(database)
+    photos = backup.photo_dir(os.path.abspath(database))
+    # go2rtc's own page plays the video, so by default it's looked for on this same machine.
+    video_url = os.environ.get("PET_VIDEO_URL")
+
+    @app.context_processor
+    def video():
+        host = urlsplit(f"//{request.host}").hostname or ""
+        return {"video_url": video_url or f"http://{f'[{host}]' if ':' in host else host}:1984"}
 
     @app.teardown_appcontext
     def close(_exc):
@@ -139,12 +297,13 @@ def create_app(database: str) -> Flask:
     @app.get("/")
     def dashboard():
         now = int(time.time())
-        rows = get_db().execute("SELECT * FROM animals WHERE retired_at IS NULL "
-                                "ORDER BY name COLLATE NOCASE").fetchall()
-        animals = sorted((describe(a, now) for a in rows), key=lambda a: a["status"] != "HUNGRY")
+        animals = sorted((tile(a, now) for a in active_animals()), key=lambda a: a["status"] != "HUNGRY")
         saved = backup.last_success(database)
         late = saved is not None and now - saved > BACKUP_LATE
         return render_template("dashboard.html", animals=animals,
+                               to_feed=sum(a["status"] == "HUNGRY" for a in animals),
+                               to_clean=sum(care.needs(a["tasks"][1]) for a in animals),
+                               to_weigh=sum(care.needs(a["tasks"][2]) for a in animals),
                                backup_late=feeding.format_time(saved, rules()[1]) if late else None)
 
     @app.post("/animals/<int:animal_id>/log")
@@ -158,7 +317,147 @@ def create_app(database: str) -> Flask:
             abort(400, "That can't be logged for this animal.")
         flash({"fed": f"{animal['name']}: feeding logged.", "refused": f"{animal['name']}: refusal logged."}.get(
             kind, f"{animal['name']}: " + ("last entry undone." if result == "ok" else "nothing to undo.")))
+        if request.form.get("back") == "animal":
+            return redirect(url_for("animal_page", animal_id=animal_id))
         return redirect(url_for("dashboard"))
+
+    # --- Records ---------------------------------------------------------
+    @app.get("/feeding")
+    def feeding_list():
+        days = request.args.get("days", 0, type=int)
+        flip, tz = rules()
+        now = int(time.time())
+        today = feeding.local(now, tz).date()
+        groups = {}
+        for animal in active_animals():
+            task = care.tasks(get_db(), animal, now, flip, tz)[0]
+            if care.needs(task) or (days > 0 and (task["due"] - today).days <= days):
+                key = (animal["food"], animal["food_size"], animal["food_grams"])
+                groups.setdefault(key, []).append(dict(animal, task=task))
+        listed = []
+        for (food, size, weight), rows in sorted(groups.items(), key=lambda g: (not g[0][0], g[0][0], g[0][1])):
+            count = sum(a["food_count"] or 1 for a in rows)
+            listed.append({"title": size or food or "No usual meal set", "count": count, "animals": rows,
+                           "extra": " \u00b7 ".join(t for t in (food if size else "",
+                                                            care.grams(weight * count) if weight else "") if t)})
+        return render_template("feeding.html", groups=listed, days=days, today=feeding.format_date(today),
+                               total=sum(len(g["animals"]) for g in listed))
+
+    @app.post("/feeding")
+    def feed_several():
+        con, now, names = get_db(), int(time.time()), []
+        for animal_id in dict.fromkeys(request.form.getlist("animal", type=int)):
+            animal = find_animal(animal_id)
+            if animal and not animal["retired_at"] and db.record(con, animal, "fed", now, "web") == "ok":
+                names.append(animal["name"])
+        if not names:
+            abort(400, "Tick at least one animal.")
+        con.commit()
+        flash(f"Feeding logged for {', '.join(names)}.")
+        return redirect(url_for("feeding_list"))
+
+    @app.get("/calendar")
+    def calendar():
+        flip, tz = rules()
+        now = int(time.time())
+        today = feeding.local(now, tz).date()
+        try:
+            day = date.fromisoformat(request.args.get("day") or today.isoformat())
+            first = date.fromisoformat(f"{request.args.get('month') or day.isoformat()[:7]}-01")
+        except ValueError:
+            abort(400, "That isn't a valid date.")
+        if not 2000 <= first.year <= 2100:
+            abort(400, "The calendar covers 2000 to 2100.")
+        animals = [(a, care.tasks(get_db(), a, now, flip, tz)) for a in active_animals()]
+        weeks = care.calendar(get_db(), first, today, animals, tz)
+        shown = {d["date"]: d for week in weeks for d in week}
+        if day not in shown:
+            day = first
+        return render_template("calendar.html", weeks=weeks, first=first, day=shown[day],
+                               before=(first - timedelta(days=1)).isoformat()[:7],
+                               after=(first + timedelta(days=32)).isoformat()[:7])
+
+    @app.get("/history")
+    def history():
+        _, tz = rules()
+        kind, page = request.args.get("kind", ""), max(1, min(10_000, request.args.get("page", 1, type=int)))
+        animal_id = request.args.get("animal", type=int)
+        if kind not in care.KINDS:
+            kind = ""
+        items = care.entries(get_db(), tz, animal_id, (kind,) if kind else (), limit=HISTORY_PAGE + 1,
+                             offset=(page - 1) * HISTORY_PAGE)
+        return render_template(
+            "history.html", days=care.by_day(items[:HISTORY_PAGE]), more=len(items) > HISTORY_PAGE, page=page,
+            kind=kind, animal_id=animal_id, kinds=care.KINDS, today=feeding.local(int(time.time()), tz).date(),
+            animals=get_db().execute("SELECT id, name FROM animals ORDER BY name COLLATE NOCASE").fetchall())
+
+    def log_page(kind, animal, entry=None):
+        _, tz = rules()
+        at = entry["at"] if entry else int(time.time())
+        return render_template("log.html", kind=kind, animal=animal, entry=entry, kinds=care.KINDS,
+                               types=care.TYPES.get(kind), animals=active_animals(),
+                               at=feeding.local(at, tz).strftime("%Y-%m-%dT%H:%M"),
+                               latest=feeding.local(int(time.time()), tz).strftime("%Y-%m-%dT%H:%M"))
+
+    @app.route("/log/<kind>", methods=["GET", "POST"])
+    def log(kind):
+        if kind not in care.KINDS:
+            abort(404)
+        if request.method == "GET":
+            animal_id = request.args.get("animal", type=int)
+            return log_page(kind, find_animal(animal_id) if animal_id else None)
+        animal_id = active_animal_id() or abort(400, "Choose an animal.")
+        at, values = entry_form(kind, rules()[1], int(time.time()))
+        if care.KINDS[kind][1] == "feed":
+            table, values = "events", dict(values, type=kind, source="web")
+        else:
+            table, values = "care", dict(values, kind=kind)
+        values.update(animal_id=animal_id, at=at)
+        con = get_db()
+        con.execute(f"INSERT INTO {table} ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
+                    tuple(values.values()))
+        con.commit()
+        flash("Saved.")
+        return redirect(url_for("animal_page", animal_id=animal_id))
+
+    @app.route("/entries/<src>/<int:entry_id>", methods=["GET", "POST"])
+    def edit_entry(src, entry_id):
+        table = {"feeding": "events", "care": "care"}.get(src) or abort(404)
+        con = get_db()
+        row = con.execute(f"SELECT *, {'type' if table == 'events' else 'kind'} AS kind FROM {table} WHERE id = ?"
+                          + (" AND undone_at IS NULL" if table == "events" else ""), (entry_id,)).fetchone() or abort(404)
+        if request.method == "GET":
+            return log_page(row["kind"], find_animal(row["animal_id"]), row)
+        if request.form.get("remove"):
+            if table == "events":  # kept, so a tag that resends the press doesn't log it again
+                con.execute("UPDATE events SET undone_at = ? WHERE id = ?", (int(time.time()), entry_id))
+            else:
+                con.execute("DELETE FROM care WHERE id = ?", (entry_id,))
+        else:
+            at, values = entry_form(row["kind"], rules()[1], row["at"])
+            values["at"] = at
+            con.execute(f"UPDATE {table} SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?",
+                        (*values.values(), entry_id))
+        con.commit()
+        flash("Entry removed." if request.form.get("remove") else "Saved.")
+        return redirect(url_for("animal_page", animal_id=row["animal_id"]))
+
+    # --- Webcams and environment -----------------------------------------
+    @app.get("/webcams")
+    def webcams():
+        return render_template("webcams.html", cameras=cameras())
+
+    @app.get("/webcams/<int:camera_id>")
+    def webcam(camera_id):
+        camera = next((c for c in cameras() if c["id"] == camera_id), None) or abort(404)
+        return render_template("webcam.html", c=camera)
+
+    @app.get("/environment")
+    def environment_page():
+        _, tz = rules()
+        sensors, outlets = environment(int(time.time()))
+        return render_template("environment.html", sensors=sensors, outlets=outlets,
+                               fmt=lambda t: feeding.format_time(t, tz))
 
     @app.get("/animals")
     def animals():
@@ -169,7 +468,9 @@ def create_app(database: str) -> Flask:
     @app.post("/animals")
     def add_animal():
         con = get_db()
-        con.execute("INSERT INTO animals (name, interval_days, two_buttons) VALUES (?, ?, ?)", animal_form())
+        values = animal_form()
+        con.execute(f"INSERT INTO animals ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
+                    tuple(values.values()))
         con.commit()
         flash("Animal added.")
         return redirect(url_for("animals"))
@@ -178,20 +479,62 @@ def create_app(database: str) -> Flask:
     def animal_page(animal_id):
         animal = find_animal(animal_id) or abort(404)
         _, tz = rules()
-        events = get_db().execute("SELECT * FROM events WHERE animal_id = ? ORDER BY at DESC, id DESC "
-                                  "LIMIT 100", (animal_id,)).fetchall()
-        return render_template("animal.html", animal=animal, events=events,
+        now = int(time.time())
+        today = feeding.local(now, tz).date()
+        items = care.entries(get_db(), tz, animal_id)
+        months = {"3": 3, "12": 12, "all": None}.get(request.args.get("range"), 12)
+        order = [a["id"] for a in active_animals()]
+        near = [find_animal(order[i]) for i in ((order.index(animal_id) + d) % len(order) for d in (-1, 1))] \
+            if animal_id in order and len(order) > 1 else None
+        age = born = None
+        if animal["born"]:
+            day = date.fromisoformat(animal["born"])
+            born, days = f"{day:%b} {day.day}, {day.year}", max(0, (today - day).days)
+            age = f"{int(days / 365.25)} yr" if days >= 730 else f"{int(days / 30.44)} mo" if days >= 61 else f"{days} days"
+        sensors, outlets = environment(now, animal_id)
+        return render_template("animal.html", animal=animal, a=tile(animal, now), near=near, age=age, today=today,
+                               usual=care.meal(*(animal[k] for k in db.MEAL)), months=months,
+                               charts=care.charts(items, now, months, tz), days=care.by_day(items[:PET_HISTORY]), shown=PET_HISTORY,
+                               total=len(items), born=born,
+                               cameras=cameras(animal_id), sensors=sensors, outlets=outlets,
                                fmt=lambda t: feeding.format_time(t, tz))
 
-    @app.post("/animals/<int:animal_id>")
+    @app.route("/animals/<int:animal_id>/edit", methods=["GET", "POST"])
     def edit_animal(animal_id):
-        find_animal(animal_id) or abort(404)
+        animal = find_animal(animal_id) or abort(404)
+        if request.method == "GET":
+            return render_template("animal_edit.html", animal=animal)
         con = get_db()
-        con.execute("UPDATE animals SET name = ?, interval_days = ?, two_buttons = ? WHERE id = ?",
-                    (*animal_form(), animal_id))
+        values = animal_form()
+        con.execute(f"UPDATE animals SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?",
+                    (*values.values(), animal_id))
         con.commit()
         flash("Saved.")
         return redirect(url_for("animal_page", animal_id=animal_id))
+
+    @app.post("/animals/<int:animal_id>/photo")
+    def set_photo(animal_id):
+        request.max_content_length = MAX_PHOTO
+        animal = find_animal(animal_id) or abort(404)
+        upload = request.files.get("photo")
+        data = upload.read() if upload else b""
+        if not data.startswith(b"\xff\xd8\xff"):
+            abort(400, "Choose a JPEG photo.")
+        name = f"{animal_id}-{hashlib.sha256(data).hexdigest()[:12]}.jpg"
+        photos.mkdir(exist_ok=True)
+        (photos / name).write_bytes(data)
+        con = get_db()
+        con.execute("UPDATE animals SET photo = ? WHERE id = ?", (name, animal_id))
+        con.commit()
+        if animal["photo"] and animal["photo"] != name:
+            (photos / animal["photo"]).unlink(missing_ok=True)
+        flash("Photo saved.")
+        return redirect(url_for("animal_page", animal_id=animal_id))
+
+    @app.get("/photos/<name>")
+    def photo(name):
+        # The name changes whenever the photo does.
+        return send_from_directory(photos, name, max_age=30 * 86400)
 
     @app.post("/animals/<int:animal_id>/retire")
     def retire_animal(animal_id):
@@ -201,7 +544,8 @@ def create_app(database: str) -> Flask:
             con.execute("UPDATE animals SET retired_at = NULL WHERE id = ?", (animal_id,))
         else:
             con.execute("UPDATE animals SET retired_at = ? WHERE id = ?", (int(time.time()), animal_id))
-            con.execute("UPDATE tags SET animal_id = NULL WHERE animal_id = ?", (animal_id,))
+            for table in ("tags", "cameras", "sensors", "outlets"):
+                con.execute(f"UPDATE {table} SET animal_id = NULL WHERE animal_id = ?", (animal_id,))
         con.commit()
         return redirect(url_for("animals"))
 
@@ -212,22 +556,40 @@ def create_app(database: str) -> Flask:
         return render_template(
             "tags.html", fmt=lambda t: feeding.format_time(t, tz),
             tags=con.execute("SELECT * FROM tags ORDER BY animal_id IS NOT NULL, mac").fetchall(),
-            animals=con.execute("SELECT id, name FROM animals WHERE retired_at IS NULL "
-                                "ORDER BY name COLLATE NOCASE").fetchall())
+            animals=active_animals())
 
     @app.post("/tags/<mac>")
     def assign_tag(mac):
         con = get_db()
-        animal_id = request.form.get("animal_id", type=int)
-        if animal_id is not None:
-            animal = find_animal(animal_id)
-            if not animal or animal["retired_at"]:
-                abort(400, "Choose an active animal.")
-        if not con.execute("UPDATE tags SET animal_id = ? WHERE mac = ?", (animal_id, mac)).rowcount:
+        if not con.execute("UPDATE tags SET animal_id = ? WHERE mac = ?", (active_animal_id(), mac)).rowcount:
             abort(404)
         con.commit()
         flash("Saved. The tag updates at its next check-in.")
         return redirect(url_for("tags"))
+
+    @app.get("/cameras")
+    def camera_settings():
+        return render_template("cameras.html", cameras=cameras(), animals=active_animals())
+
+    @app.post("/cameras")
+    def add_camera():
+        con = get_db()
+        con.execute("INSERT INTO cameras (name, stream, animal_id) VALUES (?, ?, ?)", camera_form())
+        con.commit()
+        flash("Camera added.")
+        return redirect(url_for("camera_settings"))
+
+    @app.post("/cameras/<int:camera_id>")
+    def edit_camera(camera_id):
+        con = get_db()
+        if request.form.get("remove"):
+            con.execute("DELETE FROM cameras WHERE id = ?", (camera_id,))
+        elif not con.execute("UPDATE cameras SET name = ?, stream = ?, animal_id = ? WHERE id = ?",
+                             (*camera_form(), camera_id)).rowcount:
+            abort(404)
+        con.commit()
+        flash("Camera removed." if request.form.get("remove") else "Saved.")
+        return redirect(url_for("camera_settings"))
 
     @app.route("/settings", methods=["GET", "POST"])
     def settings():

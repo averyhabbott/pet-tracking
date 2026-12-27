@@ -1,20 +1,66 @@
 {% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
 {% block title %}{{ animal.name }}{% endblock %}
 {% block body %}
+<section class="hero">
+<div class="photo">{% if a.photo %}<img src="{{ url_for('photo', name=a.photo) }}" alt="">{% else %}<span class="no-photo" aria-hidden="true">{{ a.name[:1] }}</span>{% endif %}</div>
+<div>
 <h1>{{ animal.name }}{% if animal.retired_at %} (retired){% endif %}</h1>
-<form method="post" class="fields">
-{% include "_animal_fields.html" %}
-<button class="primary">Save</button>
+<p>{% if animal.full_name and animal.full_name != animal.name %}<span class="full">{{ animal.full_name }}</span> {% endif %}{% if animal.species %}<b>{{ animal.species }}</b> {% endif %}<span class="soft">{{ animal.morph }}</span></p>
+<dl>
+{% for label, value in [('Sex', animal.sex), ('Age', age), ('Weight', a.weight), ('Lives in', animal.enclosure), ('Breeder', animal.breeder), ('Origin', animal.bred), ('Born', born)] if value %}
+<div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>
+{% endfor %}
+</dl>
+</div>
+<a class="button" href="{{ url_for('edit_animal', animal_id=animal.id) }}">Edit</a>
+</section>
+{% if near %}<p class="near"><a href="{{ url_for('animal_page', animal_id=near[0].id) }}">&lsaquo; {{ near[0].name }}</a><a href="{{ url_for('animal_page', animal_id=near[1].id) }}">{{ near[1].name }} &rsaquo;</a></p>{% endif %}
+{% if not animal.retired_at %}
+<div class="care">
+{% for t in a.tasks %}
+<a class="panel {{ t.group }}{% if t.state in ('due', 'overdue') %} needs{% endif %}" href="{{ ui.log_url(t.kind, animal.id) }}">
+<span class="ring" style="--fill: {{ t.fill }}%">{{ ui.icon(t.group) }}</span>
+<span><small>{{ t.label }}</small><b>{{ t.text[:1]|upper }}{{ t.text[1:] }}</b><span class="soft">{% if t.last %}{{ t.last }}{% if t.every %} &middot; {% endif %}{% endif %}{% if t.every %}{{ 'daily' if t.every == 1 else 'every %dd'|format(t.every) }}{% elif not t.last %}Tap to log{% endif %}</span></span>
+</a>
+{% endfor %}
+</div>
+<form method="post" action="{{ url_for('log_event', animal_id=animal.id) }}" class="panel quick {{ a.status|lower }}">
+<input type="hidden" name="back" value="animal">
+<p><b class="status">{{ a.status }}</b> <span>{% if usual[0] or usual[1] %}{{ usual|select|join(' · ') }}{% else %}<a href="{{ url_for('edit_animal', animal_id=animal.id) }}">Set the usual meal</a>{% endif %}</span>
+{% if a.last_refused_text %}<br><span class="soft">Refused {{ a.last_refused_text }}</span>{% endif %}</p>
+<div class="actions">
+{% if a.last_fed or a.last_refused %}<button name="type" value="undo" class="quiet" onclick="return confirm('Undo the last feeding or refusal?')">Undo</button>{% endif %}
+{% if a.two_buttons %}<button name="type" value="refused">Refused</button>{% endif %}
+<button name="type" value="fed" class="primary">Fed</button>
+</div>
 </form>
-<h2>History</h2>
-<ul class="list">
-{% for e in events %}
-<li{% if e.undone_at %} class="undone"{% endif %}><span>{{ e.type|capitalize }} {{ fmt(e.at) }}{% if e.undone_at %} (undone){% endif %}</span>
-<span>{{ 'Web' if e.source == 'web' else 'Tag ' ~ e.source }}</span></li>
-{% else %}<li>Nothing logged yet.</li>{% endfor %}
-</ul>
-<form method="post" action="{{ url_for('retire_animal', animal_id=animal.id) }}">
-{% if animal.retired_at %}<button name="restore" value="1">Restore</button>
-{% else %}<button onclick="return confirm('Retire this animal? Its history is kept and its tags become unassigned.')">Retire</button>{% endif %}
-</form>
+{% endif %}
+{% if cameras or sensors or outlets %}<h2>Right now</h2>
+<div class="now">{% for c in cameras %}{% include "_camera.html" %}{% endfor %}
+{% if sensors or outlets %}<div>{% include "_environment.html" %}{% if outlets %}{% include "_outlets.html" %}{% endif %}</div>{% endif %}</div>{% endif %}
+
+<header class="title charts"><h2 id="charts">Timeline</h2>
+<p class="tabs">{% for key, label, n in [('3', '3 mo', 3), ('12', '12 mo', 12), ('all', 'All', none)] %}<a href="?range={{ key }}#charts"{% if months == n %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</p></header>
+<div class="panel timeline">
+{% for row in charts.rows %}
+<div class="line"><span class="label {{ row.group }}">{{ ui.icon(row.group) }}{{ row.label }}</span>
+<div class="track">{% for t in charts.ticks %}<i style="left: {{ t.left }}%"></i>{% endfor %}
+{% for e in row.marks %}<a class="point {{ row.group }}{% if e.kind == 'refused' %} refused{% elif e.kind == 'clean' and e.detail != 'Full clean' %} small{% endif %}{% if e.left > 60 %} flip{% endif %}" style="left: {{ e.left }}%; --dot: {{ e.dot }}px" href="{{ url_for('edit_entry', src=e.src, entry_id=e.id) }}" aria-label="{{ e.summary }}" data-tip="{{ e.summary }}"></a>{% endfor %}</div></div>
+{% endfor %}
+<div class="line axis" aria-hidden="true"><span class="label"></span><div class="track">{% for t in charts.ticks %}<span style="left: {{ t.left }}%"{% if loop.index0 % 2 %} class="odd"{% endif %}>{{ t.text }}</span>{% endfor %}</div></div>
+<p class="key"><span class="point feed"></span> ate, bigger for a heavier meal <span class="point feed refused"></span> refused <span class="point clean"></span> full clean <span class="point clean small"></span> other cleaning</p>
+</div>
+<h2>Weight</h2>
+{% if charts.growth %}
+<div class="panel growth"><div class="plot">
+{% for t in charts.growth.ticks %}<i style="bottom: {{ t.up }}%"><span>{{ t.text }}</span></i>{% endfor %}
+<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline points="{{ charts.growth.line }}"/></svg>
+{% for e in charts.growth.points %}<a class="point dot{% if e.left > 60 %} flip{% endif %}" style="left: {{ e.left }}%; bottom: {{ e.up }}%" href="{{ url_for('edit_entry', src=e.src, entry_id=e.id) }}" aria-label="{{ e.summary }}" data-tip="{{ e.summary }}"></a>{% endfor %}
+</div><div class="dates" aria-hidden="true">{% for t in charts.ticks %}<span style="left: {{ t.left }}%"{% if loop.index0 % 2 %} class="odd"{% endif %}>{{ t.text }}</span>{% endfor %}</div></div>
+{% else %}<p class="soft">{% if charts.weigh_ins >= 2 %}Fewer than two weigh-ins in this range. Try All.{% else %}A chart needs two weigh-ins; there {{ 'is one' if charts.weigh_ins else 'are none' }} so far.{% endif %} <a href="{{ ui.log_url('weight', animal.id) }}">Log a weight</a></p>{% endif %}
+<header class="title charts"><h2>History</h2><p>{{ total }} entr{{ 'y' if total == 1 else 'ies' }}</p><span class="links"><a class="button" href="{{ ui.log_url('fed', animal.id) }}">Log something</a></span></header>
+{% if days %}<div class="panel">{{ ui.day_list(days, today, false) }}</div>
+{% if total > shown %}<p class="links"><a class="button" href="{{ url_for('history', animal=animal.id) }}">All {{ total }} entries</a></p>{% endif %}
+{% else %}<p>Nothing logged yet.</p>{% endif %}
 {% endblock %}

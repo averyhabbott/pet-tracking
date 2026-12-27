@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- One muted live camera, shown inside the dashboard's pages. Served by go2rtc, next to its video-rtc.js.
+     ?src=<stream>   add &controls for the browser's own video controls (full screen) -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Camera</title>
+<style>
+html, body { margin: 0; height: 100%; background: #000; color: #a3ada3; font: 16px system-ui, sans-serif; overflow: hidden; }
+live-cam { display: block; height: 100%; }
+p { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; pointer-events: none; }
+</style>
+</head>
+<body>
+<p id="note" role="status">Connecting...</p>
+<script type="module">
+import {VideoRTC} from './video-rtc.js';
+const params = new URLSearchParams(location.search), note = document.getElementById('note');
+customElements.define('live-cam', class extends VideoRTC {
+  oninit() {
+    super.oninit();
+    this.video.muted = true;
+    this.video.controls = params.has('controls');
+  }
+});
+const cam = document.createElement('live-cam');
+cam.mode = 'mse';
+cam.media = 'video';
+cam.src = new URL('api/ws?src=' + encodeURIComponent(params.get('src')), location.href);
+document.body.prepend(cam);
+let last = -1, still = 0;
+setInterval(() => {
+  const t = cam.video ? cam.video.currentTime : 0;
+  still = t !== last && t > 0 ? 0 : still + 1;
+  last = t;
+  note.textContent = still === 0 || (cam.video && cam.video.paused && t > 0) ? '' : still > 10 ? 'No video from this camera' : still > 2 || t === 0 ? 'Connecting...' : '';
+}, 1000);
+</script>
+</body>
+</html>

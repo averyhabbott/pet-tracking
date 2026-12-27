@@ -1,19 +1,29 @@
+{% import "_macros.html" as ui with context %}
 <!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#121712">
 {% block head %}{% endblock %}
-<title>{% block title %}Feeding{% endblock %}</title>
+<title>{% block title %}Home{% endblock %}</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
+{% set in_settings = ['settings', 'animals', 'tags', 'camera_settings'] %}
 <nav>
-{% for ep, label in [('dashboard', 'Feeding'), ('animals', 'Animals'), ('tags', 'Tags'), ('settings', 'Settings')] %}
-<a href="{{ url_for(ep) }}"{% if request.endpoint == ep %} aria-current="page"{% endif %}>{{ label }}</a>
+{% for ep, label, symbol, pages in [
+  ('dashboard', 'Home', 'home', ['dashboard', 'feeding_list']), ('calendar', 'Records', 'records', ['calendar', 'history']),
+  ('webcams', 'Webcams', 'camera', ['webcams', 'webcam']), ('environment_page', 'Environment', 'environment', ['environment_page']),
+  ('settings', 'Settings', 'settings', in_settings)] %}
+<a href="{{ url_for(ep) }}"{% if request.endpoint in pages %} aria-current="{{ 'page' if request.endpoint == ep else 'true' }}"{% endif %}>{{ ui.icon(symbol) }}{{ label }}</a>
 {% endfor %}
 </nav>
 <main>
+{% macro subnav(items) %}<div class="subnav">{% for ep, label in items %}
+<a href="{{ url_for(ep) }}"{% if request.endpoint == ep %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</div>{% endmacro %}
+{% if request.endpoint in in_settings %}{{ subnav([('settings', 'General'), ('animals', 'Animals'), ('tags', 'Tags'), ('camera_settings', 'Cameras')]) }}
+{% elif request.endpoint in ['calendar', 'history'] %}{{ subnav([('calendar', 'Calendar'), ('history', 'History')]) }}{% endif %}
 {% for m in get_flashed_messages() %}<p class="notice" role="status">{{ m }}</p>{% endfor %}
 {% block body %}{% endblock %}
 </main>

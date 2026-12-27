@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% block title %}History{% endblock %}
+{% block body %}
+<header class="title"><h1>History</h1><span class="links"><a class="button" href="{{ url_for('log', kind='fed') }}">Log something</a></span></header>
+<form class="filters">
+<label>Animal <select name="animal" onchange="this.form.submit()"><option value="">All</option>{% for a in animals %}<option value="{{ a.id }}"{% if a.id == animal_id %} selected{% endif %}>{{ a.name }}</option>{% endfor %}</select></label>
+<label>Type <select name="kind" onchange="this.form.submit()"><option value="">All</option>{% for k, (label, _) in kinds.items() %}<option value="{{ k }}"{% if k == kind %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<noscript><button>Show</button></noscript>
+</form>
+{% if days %}<div class="panel">{{ ui.day_list(days, today) }}</div>{% else %}<p>Nothing logged{{ ' for this choice' if animal_id or kind }} yet.</p>{% endif %}
+<p class="links">{% if page > 1 %}<a class="button" href="{{ url_for('history', animal=animal_id, kind=kind or none, page=page - 1) }}">Newer</a>{% endif %}
+{% if more %}<a class="button" href="{{ url_for('history', animal=animal_id, kind=kind or none, page=page + 1) }}">Older</a>{% endif %}</p>
+{% endblock %}

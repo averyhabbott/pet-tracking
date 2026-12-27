@@ -1,3 +1,4 @@
+import io
 import os
 import sqlite3
 import subprocess
@@ -12,6 +13,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app as server
 import backup
+import care
 import db
 import feeding
 
@@ -164,11 +166,12 @@ class Web(unittest.TestCase):
         self.c.post("/animals/1/retire")
         self.assertIsNone(self.sync()["animal"])
         self.assertNotIn(b"Noodle</h2>", self.c.get("/").data)
-        self.assertIn(b"Fed Thu Jan 1, 12:00 PM", self.c.get("/animals/1").data)
+        self.assertIn("Fed \u00b7 Thu Jan 1, 12:00 PM", self.c.get("/animals/1").text)
 
     def test_pages_forms_and_escaping(self):
         self.add("<b>x</b>", 1)
-        for path in ("/", "/animals", "/animals/1", "/tags", "/settings"):
+        self.c.post("/animals/1/log", data=dict(type="fed"))
+        for path in ("/", "/animals", "/animals/1", "/animals/1/edit", "/tags", "/settings", "/calendar", "/history", "/feeding?days=7", "/log/fed?animal=1", "/entries/feeding/1"):
             r = self.c.get(path)
             self.assertEqual(r.status_code, 200, path)
             self.assertNotIn(b"<b>x</b>", r.data)
@@ -179,6 +182,196 @@ class Web(unittest.TestCase):
         self.assertIn(b"06:30", self.c.get("/settings").data)
         self.assertEqual(self.c.post("/animals/1/log", data=dict(type="fed"), headers={"Origin": "http://evil.test"}).status_code, 403)
 
+    def test_home_tile_details(self):
+        self.c.post("/animals", data=dict(name="Noodle", interval_days=7, buttons=2, full_name="Sir Noodle", morph="Ghost", sex="Male"))
+        page = self.c.get("/").text
+        self.assertIn("<b>1</b> animal &middot; <b>1</b> to feed", page)
+        self.assertIn("Sir Noodle \u00b7 Ghost", page)
+        self.assertIn("No feedings yet", page)
+        self.log("weight", grams="1024")
+        r = self.c.post("/animals/1/log", data=dict(type="fed", back="animal"))
+        self.assertEqual(r.location, "/animals/1")
+        self.now = at(2026, 1, 3, 1)  # 37 hours later, but two calendar days
+        page = self.c.get("/").text
+        self.assertIn("Ate <b>2d ago</b>", page)
+        self.assertIn("1,024 g", page)
+
+    def log(self, kind, when=None, animal=1, **data):
+        when = when or datetime.fromtimestamp(self.now, TZ).strftime("%Y-%m-%dT%H:%M")
+        return self.c.post(f"/log/{kind}", data=dict(data, animal_id=animal, at=when)).status_code
+
+    def test_weights(self):
+        self.add()
+        for bad in ("", "0", "-4", "nan", "inf", "x"):
+            self.assertEqual(self.log("weight", grams=bad), 400, bad)
+        self.log("weight", grams="52.5")
+        self.assertIn("52.5 g", self.c.get("/animals/1").text)
+        self.c.post("/entries/care/1", data=dict(remove=1))
+        self.assertNotIn("52.5 g", self.c.get("/animals/1").text)
+        self.assertEqual(self.c.get("/entries/care/1").status_code, 404)
+
+    def test_past_feedings_can_be_added_moved_and_removed(self):
+        self.add()
+        self.assertEqual(self.log("fed", "2026-01-01T12:05"), 400)  # the future
+        self.assertEqual(self.log("fed", "junk"), 400)
+        self.assertEqual(self.log("fed", animal=99), 400)
+        self.assertEqual(self.log("fed", "2025-12-20T18:30", food="Rat"), 302)
+        self.assertIn("HUNGRY", self.c.get("/").text)
+        self.c.post("/entries/feeding/1", data=dict(at="2025-12-30T18:30", food="Mouse"))
+        page = self.c.get("/animals/1").text
+        self.assertIn("Due in 5d", page)
+        self.assertIn("Mouse", page)
+        self.c.post("/entries/feeding/1", data=dict(remove=1))
+        self.assertIn("No feedings yet", self.c.get("/").text)
+        self.assertEqual(self.c.get("/entries/feeding/1").status_code, 404)
+
+    def test_editing_without_changing_the_time_keeps_its_seconds(self):
+        self.add()
+        self.now += 42
+        self.sync(self.press("1", "fed", self.now))
+        self.c.post("/entries/feeding/1", data=dict(at="2026-01-01T12:00", notes="slow"))
+        undo = dict(self.press("2", "undo", self.now), undo_type="fed", undo_at=self.now)
+        self.assertEqual(self.sync(undo)["results"][0]["result"], "ok")
+
+    def test_tag_press_logs_the_usual_meal(self):
+        self.c.post("/animals", data=dict(name="Noodle", interval_days=7, food="Rat Frozen", food_size="Rat Small", food_count=2, food_grams=75))
+        self.sync(self.press("1", "fed", self.now))
+        self.c.post("/animals/1/edit", data=dict(name="Noodle", interval_days=7, food="Mouse"))  # must not rewrite history
+        self.assertIn("Rat Frozen \u00b7 2 \u00d7 Rat Small \u00b7 75 g", self.c.get("/animals/1").text)
+
+    def test_tag_undo_never_touches_other_care(self):
+        self.add()
+        self.sync(self.press("1", "fed", self.now))
+        self.now += 60
+        self.log("clean", detail="Full clean")
+        self.now += 60
+        self.sync(self.press("2", "undo", self.now))
+        page = self.c.get("/history").text
+        self.assertIn("Full clean", page)
+        self.assertIn("No feedings yet", self.c.get("/").text)
+
+    def test_only_a_full_clean_resets_the_reminder(self):
+        self.c.post("/animals", data=dict(name="Noodle", interval_days=7, clean_days=30, weigh_days=10))
+        self.assertIn("<b>1</b> to clean", self.c.get("/").text)
+        self.log("clean", "2025-11-22T12:00", detail="Full clean")  # 40 days ago
+        self.assertIn("Clean: 10d overdue", self.c.get("/").text)
+        self.log("clean", detail="Water bowl")
+        self.assertIn("Clean: 10d overdue", self.c.get("/").text)
+        self.log("clean", detail="Full clean")
+        self.assertNotIn("to clean", self.c.get("/").text)
+        self.assertEqual(self.log("clean", detail="Nope"), 400)
+
+    def test_feeding_several_at_once(self):
+        for name in ("Ann", "Bob", "Cat"):
+            self.add(name)
+        self.assertEqual(self.c.post("/feeding").status_code, 400)
+        self.c.post("/feeding", data=dict(animal=[1, 3, 3]))
+        page = self.c.get("/feeding").text  # shows the notice too
+        self.assertIn("Feeding logged for Ann, Cat.", page)
+        page = self.c.get("/feeding").text
+        self.assertIn("Bob", page)
+        self.assertNotIn("Ann", page)
+        self.assertIn("Ann", self.c.get("/feeding?days=7").text)
+        self.assertEqual(self.c.get("/history").text.count("Edit "), 2)
+
+    def plans(self, day, month):
+        page = self.c.get(f"/calendar?month={month}&day={day}").text
+        return page[page.index('id="day"'):page.index('class="legend"')]
+
+    def test_calendar_shows_due_likely_and_overdue(self):
+        self.c.post("/animals", data=dict(name="Noodle", interval_days=7, born="2024-02-29"))
+        self.log("fed", "2025-12-28T12:00")
+        self.assertIn("Noodle", self.plans("2025-12-28", "2025-12"))
+        self.assertIn("Feeding &middot; due in 3d", self.plans("2026-01-04", "2026-01"))
+        self.assertIn("likely", self.plans("2026-01-11", "2026-01"))
+        self.assertIn("likely", self.plans("2027-01-10", "2027-01"))
+        self.assertIn("Nothing on this day", self.plans("2026-01-12", "2026-01"))
+        self.assertIn("turns 2", self.plans("2026-03-01", "2026-03"))
+        self.now = at(2026, 1, 6, 12)
+        self.assertIn("2d overdue", self.plans("2026-01-06", "2026-01"))
+        self.assertIn("Nothing on this day", self.plans("2026-01-04", "2026-01"))
+        for bad in ("month=2026-13", "month=9999-12", "day=x"):
+            self.assertEqual(self.c.get(f"/calendar?{bad}").status_code, 400, bad)
+
+    def test_history_folds_groups_and_filters(self):
+        for name in ("Ann", "Bob", "Cat"):
+            self.add(name)
+        self.c.post("/feeding", data=dict(animal=[1, 2, 3]))
+        self.log("shed", detail="Good shed", animal=2)
+        self.assertIn("Fed \u00b7 3 animals", self.c.get("/history").text)
+        page = self.c.get("/history?animal=2&kind=shed").text
+        self.assertIn("Good shed", page)
+        self.assertNotIn("Fed \u00b7", page)
+
+    def test_charts_handle_little_and_flat_data(self):
+        self.add()
+        for grams in (None, "50", "50", "50.4", "1200"):
+            if grams:
+                self.now += 86400
+                self.log("weight", grams=grams)
+            for span in ("3", "12", "all"):
+                self.assertEqual(self.c.get(f"/animals/1?range={span}").status_code, 200)
+        self.assertIn("polyline", self.c.get("/animals/1").text)
+
+    def test_photo_is_replaced_and_checked(self):
+        self.add()
+        send = lambda data: self.c.post("/animals/1/photo", data=dict(photo=(io.BytesIO(data), "x.jpg")))
+        self.assertEqual(send(b"<script>").status_code, 400)
+        self.assertEqual(send(b"\xff\xd8\xff" + b"0" * 5_000_000).status_code, 413)
+        self.assertEqual(send(b"\xff\xd8\xffone" + b"0" * 500_000).status_code, 302)
+        self.assertEqual(send(b"\xff\xd8\xfftwo").status_code, 302)
+        files = os.listdir(os.path.join(self.dir.name, "photos"))
+        self.assertEqual(len(files), 1)
+        r = self.c.get(f"/photos/{files[0]}")
+        self.assertEqual((r.data, r.mimetype), (b"\xff\xd8\xfftwo", "image/jpeg"))
+        r.close()
+        self.assertEqual(self.c.get("/photos/../t.db").status_code, 404)
+
+    def test_cameras_follow_their_animal(self):
+        self.add()
+        self.assertEqual(self.c.post("/cameras", data=dict(name="Cam", stream="rtsp://x")).status_code, 400)
+        self.c.post("/cameras", data=dict(name="Cam", stream="noodle", animal_id=1))
+        for path in ("/webcams", "/animals/1"):
+            self.assertIn("http://localhost:1984/embed.html?src=noodle", self.c.get(path).text)
+        self.assertIn("src=noodle_hd", self.c.get("/webcams/1").text)
+        self.c.post("/animals/1/retire")
+        self.assertNotIn("Noodle", self.c.get("/webcams").text)
+        self.c.post("/cameras/1", data=dict(remove=1))
+        self.assertIn("No cameras yet", self.c.get("/webcams").text)
+        self.assertEqual(self.c.get("/webcams/1").status_code, 404)
+
+    def test_environment_flags_readings_outside_the_range(self):
+        base = dict(name="Noodle", interval_days=7)
+        self.assertEqual(self.c.post("/animals", data=dict(base, temp_min=90, temp_max=80)).status_code, 400)
+        self.assertEqual(self.c.post("/animals", data=dict(base, temp_min="nan")).status_code, 400)
+        self.c.post("/animals", data=dict(base, temp_min=78, temp_max=90, humidity_min=60, humidity_max=90))
+        self.assertIn("No temperature sensors", self.c.get("/environment").text)
+        con = db.connect(os.path.join(self.dir.name, "t.db"))
+        self.addCleanup(con.close)
+        con.execute("INSERT INTO sensors (name, animal_id, temp_f, humidity, read_at) VALUES ('Warm', 1, 95, 75, ?)", (self.now,))
+        con.commit()
+        page = self.c.get("/environment").text
+        self.assertIn("Too warm", page)
+        self.assertNotIn("Too dry", page)
+        self.now += 3600  # an old reading can't be trusted either way
+        page = self.c.get("/environment").text
+        self.assertNotIn("Too warm", page)
+        self.assertIn("No reading since", page)
+
+
+class Upgrade(unittest.TestCase):
+    def test_first_release_database_gets_the_new_columns(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            path = os.path.join(tmp, "old.db")
+            con = sqlite3.connect(path)
+            con.executescript("CREATE TABLE animals (id INTEGER PRIMARY KEY, name TEXT NOT NULL, interval_days INTEGER NOT NULL, "
+                              "two_buttons INTEGER NOT NULL DEFAULT 0, retired_at INTEGER);"
+                              "INSERT INTO animals (name, interval_days) VALUES ('Noodle', 7);")
+            con.close()
+            for _ in range(2):  # and starting again is harmless
+                page = server.create_app(path).test_client().get("/")
+                self.assertIn(b"Noodle", page.data)
+                self.assertEqual(server.create_app(path).test_client().get("/animals/1").status_code, 200)
 
 
 class Backup(unittest.TestCase):
@@ -220,6 +413,20 @@ class Backup(unittest.TestCase):
             backup.restore(str(dump), new)
         page = server.create_app(new).test_client().get("/")
         self.assertEqual(page.status_code, 200)
+
+    def test_photos_are_backed_up_and_restored(self):
+        live = backup.photo_dir(self.db)
+        live.mkdir()
+        (live / "1-old.jpg").write_bytes(b"old")
+        backup.backup(self.db, self.repo)
+        (live / "1-old.jpg").unlink()
+        (live / "1-new.jpg").write_bytes(b"new")
+        backup.backup(self.db, self.repo)
+        copy, new = self.dir / "copy", self.dir / "restored"
+        self.git("clone", "-q", self.cloud, str(copy))
+        new.mkdir()
+        backup.restore(str(copy / "pets.sql"), str(new / "pets.db"))
+        self.assertEqual([(p.name, p.read_bytes()) for p in (new / "photos").iterdir()], [("1-new.jpg", b"new")])
 
     def test_failed_push_is_not_a_success_and_is_sent_later(self):
         self.git("-C", self.repo, "remote", "set-url", "origin", str(self.dir / "missing.git"))

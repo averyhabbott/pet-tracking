@@ -126,8 +126,39 @@ Schematics, manuals and example code. Vendor PDFs are kept locally in `CrowPanel
 Replacing SnekLog comes before the touchscreen, and doesn't wait for steps 4 and 5:
 1. Tailscale on the Pi (done 2026-12-26) and both phones.
 2. Nightly database backup to a private GitHub repo (`server/backup.py`, set up with `server/setup_backup.sh`). Runs at 3:30 AM, or at the next start if the Pi was off. The dashboard warns if none has worked for 2.5 days. Running on the Pi since 2026-12-26; a restore from GitHub matched the live data.
-3. Add and remove feedings on the web page with a date and time. The page can only log "now" and undo the latest entry today.
+3. Add and remove feedings on the web page with a date and time. Built 2026-12-27 with the new dashboard.
 4. Anything else used in SnekLog (weights, sheds, notes and so on; list needed from Avery), and its history if it can be exported.
+
+## Cameras, sensors and outlets
+Goal: show live camera video, temperature and humidity, and switched outlets on the dashboard. This is part of the reason for going fully local.
+
+**Cameras:** TP-Link Tapo (C210 and similar), one per enclosure. IP addresses and the camera login are in the git-ignored `.cameras`.
+- Tested from the Pi on 2026-12-27 with Cordelia's, Graham's and Jack's cameras: login works and both streams are readable over RTSP (port 554; ONVIF is on 2020). The ports stay closed until a Camera Account is set up in the Tapo app.
+- `stream1` is 2304x1296 (1920x1080 on Jack's) and `stream2` is 640x360, both H.264 at 25 fps. Browsers play H.264, so the Pi shouldn't need to convert video.
+- TP-Link allows only two of SD recording, Tapo Care and third-party streaming at once. We use SD recording and no Tapo Care, so streaming fits.
+- go2rtc 1.11.0 is on the Pi as the relay to browsers (2026-12-27): service `pet-tracking-video`, settings and camera login in `/etc/go2rtc/go2rtc.yaml` (root only). Installed by hand, so `server/install.sh` doesn't cover it yet. It starts at boot.
+  - Test page with all three cameras: port 1984 on the Pi, open to the home network with no login, like the dashboard. Page files are in `/usr/local/share/pet-tracking-video`. go2rtc's settings pages stay off because they can expose the camera login.
+  - Plays in Edge on a PC, muted from the start so it autoplays. Low and high quality both work.
+  - All three low-quality streams plus one high-quality stream ran at a full 25 fps for 40 s, using about 6% of one CPU core.
+- Next: watch it on a phone, then away from home over Tailscale. Then build it into the dashboard, with cameras added and assigned to animals on the web page.
+
+**Temperature/humidity sensors and switched outlets:** all Govee. Models needed from Avery. To check: reading the sensors over Bluetooth from the Pi, and whether the outlets can be controlled locally or only through Govee's cloud.
+
+## Dashboard design (decided 2026-12-27)
+Modeled on SnekLog's collection page, always dark. On the Pi since 2026-12-27, with example data.
+- **Menu at the top:** Home, Records, Webcams, Environment, Settings. Animals, Tags and Cameras are under Settings.
+- **Home:** one tile per animal with photo, sex, weight, name, full name and morph, status, last fed and due date. Hungry animals first. Four across on a PC, two on a phone. Only Fed is on the tile; Refused and Undo are on the animal's page.
+  - Tiles also show cleaning and weighing when they're due. The Feeding list page (linked from Home) groups what's due by food and logs several animals at once.
+- **Animal page:** facts, a status card each for feeding, full clean, weight and shed, Fed/Refused/Undo with the usual meal, live camera, sensors, a timeline, a weight chart and history.
+- **Records:** a month calendar (logged, due, overdue, and likely repeats) and the full history with filters.
+- **Care records:** cleaning, weights, sheds and notes are in the `care` table; feedings stay in `events`, so a tag's undo can't touch other care. Any entry can be added, edited or removed with a date and time. Only a "Full clean" resets the cleaning reminder.
+- **Usual meal:** each animal has one, and Fed on a tag or the web page logs it.
+- **Left out of SnekLog's features:** clutches, reports and cage cards, shopping list, photo gallery, medications.
+- **Webcams:** every camera live and muted; tap one for high quality. go2rtc serves the player (`server/video/embed.html`), which the dashboard shows in a frame.
+- **Environment:** readings are checked against each animal's temperature and humidity range. Outlets only show their state until we know what the Govee models allow.
+- Photos are files in `/var/lib/pet-tracking/photos`, included in the nightly backup.
+- Still to do: go2rtc setup from a script; add a camera by IP address on the web page (today its stream must already be in go2rtc's settings); Govee; the SnekLog import.
+- **SnekLog's data is the correct data.** Everything in our app so far, including feedings and refusals, is example data to be replaced by the import, which comes last.
 
 ## Open items
 - Tags sometimes can't reach the Pi for a short spell after joining WiFi (both tags at once, cause unknown; Pi WiFi power saving ruled out). The tags retry and buttons keep working, so this only delays an update.
@@ -140,3 +171,6 @@ Replacing SnekLog comes before the touchscreen, and doesn't wait for steps 4 and
 - Whether the board can read its battery voltage.
 - Which SnekLog records besides feedings are needed, and whether SnekLog can export its history.
 - Manually add/remove feedings from db via web GUI (with date/time). Scheduled as step 3 of replacing SnekLog.
+
+## Notes for Claude
+- SnekLog export is in the sneklog-dump folder and has been gitignored.

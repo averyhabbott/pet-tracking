@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% block title %}Edit {{ animal.name }}{% endblock %}
+{% block body %}
+<header class="title"><h1>Edit {{ animal.name }}</h1><p><a href="{{ url_for('animal_page', animal_id=animal.id) }}">Back to {{ animal.name }}</a></p></header>
+<form method="post" enctype="multipart/form-data" action="{{ url_for('set_photo', animal_id=animal.id) }}" class="fields" id="photo-form">
+<label>Photo <input type="file" name="photo" accept="image/*" required></label>
+<button>Save photo</button>
+</form>
+<form method="post" class="fields">
+{% include "_animal_fields.html" %}
+<button class="primary">Save details</button>
+</form>
+<form method="post" action="{{ url_for('retire_animal', animal_id=animal.id) }}">
+{% if animal.retired_at %}<button name="restore" value="1">Restore</button>
+{% else %}<button onclick="return confirm('Retire this animal? Its history is kept, and its tags and cameras become unassigned.')">Retire</button>{% endif %}
+</form>
+<script>
+// Phone photos are several MB, so shrink them before sending. This also turns them the right way up.
+document.getElementById('photo-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const form = e.target, input = form.photo;
+  try {
+    const img = await createImageBitmap(input.files[0]);
+    const k = Math.min(1, 1200 / Math.max(img.width, img.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise(done => c.toBlob(done, 'image/jpeg', 0.85));
+    const files = new DataTransfer();
+    files.items.add(new File([blob], 'photo.jpg', {type: 'image/jpeg'}));
+    input.files = files.files;
+  } catch { alert("This browser can't read that photo. Try a JPEG."); return; }
+  form.submit();
+});
+</script>
+{% endblock %}

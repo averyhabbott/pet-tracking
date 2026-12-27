@@ -1,0 +1,6 @@
+<figure class="cam">
+<a href="{{ url_for('webcam', camera_id=c.id) }}" aria-label="Open {{ c.animal or c.name }} in high quality">
+<iframe src="{{ video_url }}/embed.html?src={{ c.stream|urlencode }}" title="{{ c.animal or c.name }} live" tabindex="-1"></iframe>
+</a>
+<figcaption>{{ c.name if animal else c.animal or c.name }}{% if not animal and c.animal and not c.name.startswith(c.animal) %} <span>{{ c.name }}</span>{% endif %}</figcaption>
+</figure>

@@ -1,0 +1,244 @@
+"""Care records and reminders: what was logged, what is due, and the calendar built from both.
+
+Feedings live in the events table, which tags also use. Everything else is in the care table.
+"""
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+from itertools import groupby
+
+import db
+import feeding
+
+# How each kind reads once logged, and the group that sets its icon and color.
+KINDS = {"fed": ("Fed", "feed"), "refused": ("Refused food", "feed"), "shed": ("Shed", "shed"),
+         "clean": ("Cleaned", "clean"), "weight": ("Weighed", "weight"), "note": ("Note", "note")}
+FULL_CLEAN = "Full clean"  # the only cleaning that resets the reminder
+TYPES = {"clean": (FULL_CLEAN, "Spot clean", "Water bowl"), "shed": ("Good shed", "Partial shed", "Stuck shed")}
+GROUP_AT = 3  # this many of one kind in a row fold into one line of the history
+
+ENTRIES = """
+SELECT * FROM (
+  SELECT 'feeding' AS src, id, animal_id, type AS kind, at, food AS detail, food_size AS size,
+         food_count AS count, food_grams AS grams, notes, source FROM events WHERE undone_at IS NULL
+  UNION ALL
+  SELECT 'care', id, animal_id, kind, at, detail, '', NULL, grams, notes, 'web' FROM care) e
+JOIN (SELECT id AS aid, name AS animal, photo FROM animals) a ON a.aid = e.animal_id
+"""
+
+
+def ago(days: int) -> str:
+    return "today" if days <= 0 else "yesterday" if days == 1 else f"{span(days)} ago"
+
+
+def span(days: int) -> str:
+    return f"{days}d" if days < 60 else f"{days // 30}mo" if days < 730 else f"{days // 365}y"
+
+
+def grams(value: float) -> str:
+    return f"{value:,.10g} g"
+
+
+def meal(food: str, size: str, count: int | None, weight: float | None) -> tuple[str, str]:
+    """('Rat Frozen', '1 x Rat Small, 75 g'), leaving out whatever isn't known."""
+    amount = f"{count} \u00d7 {size}" if count and size else size or (f"{count}" if count else "")
+    return food, " \u00b7 ".join(t for t in (amount, grams(weight) if weight else "") if t)
+
+
+def entry(row, tz) -> dict:
+    e = dict(row)
+    label, e["group"] = KINDS[e["kind"]]
+    when = feeding.local(e["at"], tz)
+    e["date"], e["time"] = when.date(), f"{when.hour % 12 or 12}:{when:%M} {'AM' if when.hour < 12 else 'PM'}"
+    e["title"], e["extra"] = label, ""
+    if e["group"] == "feed":
+        food, e["extra"] = meal(e["detail"], e["size"], e["count"], e["grams"])
+        e["title"] = f"Refused {food}" if e["kind"] == "refused" and food else food or label
+    elif e["kind"] == "weight":
+        e["title"] = grams(e["grams"])
+    elif e["detail"]:
+        e["title"] = e["detail"]
+    e["when"] = feeding.format_date(e["date"])
+    e["summary"] = " \u00b7 ".join(t for t in (e["title"], e["extra"], f"{e['when']}, {e['time']}") if t)
+    return e
+
+
+def entries(con, tz, animal_id=None, kinds=(), since=None, until=None, limit=-1, offset=0) -> list[dict]:
+    """Newest first."""
+    where, args = ["1"], []
+    for clause, value in (("animal_id = ?", animal_id), ("at >= ?", since), ("at < ?", until)):
+        if value is not None:
+            where.append(clause)
+            args.append(value)
+    if kinds:
+        where.append(f"kind IN ({', '.join('?' * len(kinds))})")
+        args += kinds
+    return [entry(r, tz) for r in con.execute(
+        f"{ENTRIES} WHERE {' AND '.join(where)} ORDER BY at DESC, src, id DESC LIMIT ? OFFSET ?",
+        (*args, limit, offset))]
+
+
+def by_day(items: list[dict]) -> list[dict]:
+    """Entries under their dates. Long runs of one kind become a single foldable row."""
+    days = []
+    for day, group in groupby(items, key=lambda e: e["date"]):
+        group = list(group)
+        rows = []
+        for kind, run in groupby(group, key=lambda e: e["kind"]):
+            run = list(run)
+            if len(run) < GROUP_AT:
+                rows += [{"items": [e]} for e in run]
+            else:
+                names = list(dict.fromkeys(e["animal"] for e in run))
+                rows.append({"items": run, "kind": kind, "group": run[0]["group"], "time": run[0]["time"],
+                             "title": f"{KINDS[kind][0]} \u00b7 {len(names)} animal{'' if len(names) == 1 else 's'}"
+                             if len(names) > 1 else f"{KINDS[kind][0]} \u00b7 {len(run)} times",
+                             "names": ", ".join(names)})
+        days.append({"date": day, "text": feeding.format_date(day), "count": len(group), "rows": rows})
+    return days
+
+
+def reminder(kind: str, label: str, last: date | None, every: int | None, today: date, ready: bool = True) -> dict:
+    """One care task. state is none (no reminder), ok, due or overdue."""
+    since = (today - last).days if last else None
+    task = {"kind": kind, "group": KINDS[kind][1], "label": label, "every": every, "state": "none", "due": None,
+            "last": feeding.format_date(last) if last else None, "fill": 0, "text": "No reminder"}
+    if every:
+        task["due"] = due = last + timedelta(days=every) if last else today
+        days = (due - today).days
+        task["state"] = "overdue" if days < 0 else "due" if days == 0 and ready else "ok"
+        task["text"] = ("not logged yet" if last is None else f"{span(-days)} overdue" if days < 0
+                        else "due today" if days == 0 else f"due in {span(days)}")
+        task["fill"] = 100 if last is None else min(100, round(100 * since / every))
+    return task
+
+
+def tasks(con, animal, now: int, flip, tz) -> list[dict]:
+    """Feeding, cleaning and weighing reminders, then the last shed."""
+    def last(kind, detail=None):
+        at = con.execute("SELECT MAX(at) FROM care WHERE animal_id = ? AND kind = ? AND (? IS NULL OR detail = ?)",
+                         (animal["id"], kind, detail, detail)).fetchone()[0]
+        return feeding.local(at, tz).date() if at else None
+
+    today = feeding.local(now, tz).date()
+    fed = db.last_event(con, animal["id"], "fed")
+    hungry = feeding.status(now, fed, None, animal["interval_days"], flip, tz).hungry
+    shed = last("shed")
+    task = reminder("shed", "Shed", shed, None, today)
+    task["text"] = f"Shed {ago((today - shed).days)}" if shed else "None logged"
+    return [reminder("fed", "Feeding", feeding.local(fed, tz).date() if fed else None, animal["interval_days"],
+                     today, ready=hungry),
+            reminder("clean", "Full clean", last("clean", FULL_CLEAN), animal["clean_days"], today),
+            reminder("weight", "Weight", last("weight"), animal["weigh_days"], today), task]
+
+
+def needs(task: dict) -> bool:
+    return task["state"] in ("due", "overdue")
+
+
+def midnight(day: date, tz) -> int:
+    return int(datetime.combine(day, datetime.min.time(), tz).timestamp())
+
+
+def calendar(con, first: date, today: date, animals: list, tz) -> list[list[dict]]:
+    """Weeks (Sunday first) covering first's month. animals is [(row, tasks), ...].
+
+    Past days hold what was logged. Later days hold what is due next, then the repeats
+    that are likely if it's done on time. Overdue tasks sit on today.
+    """
+    start = first - timedelta(days=(first.weekday() + 1) % 7)
+    after = (first + timedelta(days=32)).replace(day=1)
+    end = after + timedelta(days=(6 - after.weekday()) % 7)  # the Sunday that follows the last week
+    logged, planned = defaultdict(list), defaultdict(list)
+    for e in entries(con, tz, since=midnight(start, tz), until=midnight(end, tz)):
+        logged[e["date"]].append(e)
+    for animal, todo in animals:
+        for t in todo:
+            if not t["due"]:
+                continue
+            day = max(t["due"], today)
+            plan = {"kind": t["kind"], "group": t["group"], "animal": animal["name"], "animal_id": animal["id"],
+                    "photo": animal["photo"], "label": t["label"]}
+            planned[day].append(dict(plan, state="overdue" if t["state"] == "overdue" else "due", text=t["text"]))
+            step = timedelta(days=t["every"])
+            day += step * max(1, -(-(start - day).days // t["every"]))
+            while day < end:
+                planned[day].append(dict(plan, state="likely", text="likely"))
+                day += step
+        if animal["born"]:
+            born = date.fromisoformat(animal["born"])
+            for year in {start.year, end.year}:
+                try:
+                    birthday = born.replace(year=year)
+                except ValueError:  # Feb 29
+                    birthday = date(year, 3, 1)
+                if year > born.year:
+                    planned[birthday].append({"kind": "birthday", "group": "birthday", "state": "birthday",
+                                              "animal": animal["name"], "animal_id": animal["id"],
+                                              "photo": animal["photo"], "label": "Birthday",
+                                              "text": f"turns {year - born.year}"})
+    order = {"overdue": 0, "due": 1, "birthday": 2, "likely": 3}
+    days = []
+    for i in range((end - start).days):
+        day = start + timedelta(days=i)
+        plans = sorted(planned[day], key=lambda p: (order[p["state"]], list(KINDS).index(p["kind"]) if p["kind"] in KINDS else 9))
+        chips = []
+        for key, items in groupby(sorted(logged[day], key=lambda e: list(KINDS).index(e["kind"])), key=lambda e: e["kind"]):
+            names = [e["animal"] for e in items]
+            chips.append({"group": KINDS[key][1], "state": "refused" if key == "refused" else "logged",
+                          "text": names[0] if len(names) == 1 else f"{KINDS[key][0].split()[0]} {len(names)}", "count": len(names),
+                          "title": f"{KINDS[key][0]}: {', '.join(names)}"})
+        for (state, group), items in groupby(plans, key=lambda p: (p["state"], p["group"])):
+            items = list(items)
+            chips.append({"group": group, "state": state, "count": len(items),
+                          "text": (f"{items[0]['animal']} {items[0]['text']}" if state == "birthday" else items[0]["animal"])
+                          if len(items) == 1 else f"{len(items)} {'birthdays' if state == 'birthday' else state}",
+                          "title": f"{items[0]['label']} {state}: {', '.join(p['animal'] for p in items)}"})
+        days.append({"date": day, "text": feeding.format_date(day), "in_month": day.month == first.month,
+                     "today": day == today, "chips": chips, "logged": logged[day], "planned": plans})
+    return [days[i:i + 7] for i in range(0, len(days), 7)]
+
+
+def month_ticks(start: datetime, end: datetime) -> list[dict]:
+    """Up to about 12 month starts, placed as a percentage of the range."""
+    total = (end - start).total_seconds()
+    months, y, m = [], start.year, start.month
+    while (at := datetime(y, m, 1, tzinfo=start.tzinfo)) <= end:
+        if at >= start:
+            months.append(at)
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    step = -(-len(months) // 12) or 1
+    return [{"left": round(100 * (at - start).total_seconds() / total, 2),
+             "text": f"{at:%b} '{at:%y}" if i == 0 or at.month <= step else f"{at:%b}"}
+            for i, at in enumerate(months[::step])]
+
+
+def charts(items: list[dict], now: int, months: int | None, tz) -> dict:
+    """Positions for the pet page's timeline and weight chart. items is every entry, newest first."""
+    end = feeding.local(now, tz)
+    oldest = min((e["at"] for e in items), default=now)
+    start = end - timedelta(days=months * 30.44) if months else feeding.local(oldest, tz) - timedelta(days=7)
+    first, length = start.timestamp(), max(1, now - start.timestamp())
+    shown = [dict(e, left=round(min(100, 100 * (e["at"] - first) / length), 2)) for e in items if e["at"] >= first]
+    heaviest = max((e["grams"] or 0 for e in shown if e["group"] == "feed"), default=0)
+    for e in shown:
+        e["dot"] = 9 + round(7 * (e["grams"] or 0) / heaviest) if e["group"] == "feed" and heaviest else 10
+    rows = [{"group": g, "label": label, "marks": [e for e in shown if e["group"] == g]}
+            for g, label in (("feed", "Feeding"), ("shed", "Shed"), ("clean", "Cleaning"), ("weight", "Weight"))]
+    weights = [e for e in reversed(shown) if e["kind"] == "weight"]
+    growth = None
+    if len(weights) >= 2:
+        low, high = min(e["grams"] for e in weights), max(e["grams"] for e in weights)
+        rough = max(high - low, high * 0.02) / 3
+        power = 10 ** len(str(int(rough))) / 10 if rough >= 1 else 0.1
+        step = next(s * power for s in (1, 2, 5, 10) if s * power >= rough)
+        bottom, top = int(low // step) * step, -int(-high // step) * step
+        if top == bottom:
+            top += step
+        up = lambda v: round(100 * (v - bottom) / (top - bottom), 2)
+        for e in weights:
+            e["up"] = up(e["grams"])
+        ticks = [bottom + i * step for i in range(round((top - bottom) / step) + 1)]
+        growth = {"points": weights, "ticks": [{"up": up(v), "text": grams(round(v, 1))} for v in ticks],
+                  "line": " ".join(f"{e['left']},{100 - e['up']}" for e in weights)}
+    return {"rows": rows, "ticks": month_ticks(start, end), "growth": growth,
+            "weigh_ins": sum(e["kind"] == "weight" for e in items)}

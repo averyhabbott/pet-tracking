@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Cameras{% endblock %}
+{% macro fields(c) %}
+<label>Name <input name="name" maxlength="40" required value="{{ c.name if c }}"></label>
+<label>Stream name in go2rtc <input name="stream" pattern="[a-z0-9_\-]+" maxlength="40" required value="{{ c.stream if c }}"></label>
+<label>Animal
+<select name="animal_id">
+<option value="">Unassigned</option>
+{% for a in animals %}<option value="{{ a.id }}"{% if c and a.id == c.animal_id %} selected{% endif %}>{{ a.name }}</option>{% endfor %}
+</select></label>
+{% endmacro %}
+{% block body %}
+<h1>Cameras</h1>
+{% for c in cameras %}
+<form method="post" action="{{ url_for('edit_camera', camera_id=c.id) }}" class="card row">
+{{ fields(c) }}
+<button class="primary">Save</button>
+<button name="remove" value="1" class="quiet" formnovalidate onclick="return confirm('Remove this camera?')">Remove</button>
+</form>
+{% else %}<p>No cameras yet.</p>{% endfor %}
+<h2>Add a camera</h2>
+<form method="post" class="fields">
+{{ fields(none) }}
+<button class="primary">Add camera</button>
+</form>
+{% endblock %}

@@ -12,6 +12,7 @@ firmware-backup/
 secrets.h
 secrets.ini
 .env
+.cameras
 
 # Python
 .venv/
@@ -19,3 +20,7 @@ __pycache__/
 *.db
 *.db-shm
 *.db-wal
+
+# SnekLog export
+sneklog-dump/
+sneklog-html/

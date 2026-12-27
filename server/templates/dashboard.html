@@ -1,21 +1,32 @@
 {% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
 {% block head %}<meta http-equiv="refresh" content="60">{% endblock %}
 {% block body %}
-<h1>Feeding</h1>
+<header class="title">
+<h1>Home</h1>
+<p><b>{{ animals|length }}</b> animal{{ '' if animals|length == 1 else 's' }} &middot; <b>{{ to_feed }}</b> to feed
+{%- if to_clean %} &middot; <b>{{ to_clean }}</b> to clean{% endif %}{% if to_weigh %} &middot; <b>{{ to_weigh }}</b> to weigh{% endif %}</p>
+<span class="links"><a class="button" href="{{ url_for('feeding_list') }}">Feeding list</a><a class="button" href="{{ url_for('log', kind='fed') }}">Log something</a></span>
+</header>
 {% if backup_late %}<p class="notice warn">The last cloud backup was {{ backup_late }}. Check the Pi.</p>{% endif %}
-<div class="cards">
+<div class="tiles">
 {% for a in animals %}
-<section class="card {{ a.status|lower }}">
-<h2>{{ a.name }}</h2>
+<section class="tile {{ a.status|lower }}">
+<a class="photo" href="{{ url_for('animal_page', animal_id=a.id) }}">
+{% include "_photo.html" %}
+<span class="caption"><strong>{{ a.name }}</strong>{% if a.about %}<span>{{ a.about }}</span>{% endif %}</span>
+</a>
+<div class="facts">
+<div>
 <p class="status">{{ a.status }}</p>
-<p>{% if a.last_fed_text %}Last fed {{ a.last_fed_text }}{% else %}No feedings logged{% endif %}
-{% if a.last_refused_text %}<br>Refused {{ a.last_refused_text }}{% endif %}
-{% if a.due_text %}<br>Due {{ a.due_text }}{% endif %}</p>
+<p>{% if a.ate %}Ate <b>{{ a.ate }}</b>{% else %}No feedings yet{% endif %}
+{% if a.refused %}<br>Refused <b>{{ a.refused }}</b>{% elif a.feed.state == 'overdue' %}<br><b>{{ a.feed.text|capitalize }}</b>{% elif a.due_text %}<br>Due {{ a.due_text }}{% endif %}</p>
+{% if a.chips %}<p class="chips">{% for t in a.chips %}<a class="chip {{ t.group }}" href="{{ ui.log_url(t.kind, a.id) }}">{{ ui.icon(t.group) }}{{ 'Clean' if t.kind == 'clean' else 'Weigh' }}{% if t.state == 'overdue' %}: {{ t.text }}{% endif %}</a>{% endfor %}</p>{% endif %}
+</div>
 <form method="post" action="{{ url_for('log_event', animal_id=a.id) }}">
-<button name="type" value="fed" class="primary">Fed</button>
-{% if a.two_buttons %}<button name="type" value="refused">Refused</button>{% endif %}
-{% if a.last_fed or a.last_refused %}<button name="type" value="undo" class="quiet" onclick="return confirm('Undo the last entry?')">Undo</button>{% endif %}
+<button name="type" value="fed"{% if a.status == 'HUNGRY' %} class="primary"{% endif %} aria-label="Log a feeding for {{ a.name }}">Fed</button>
 </form>
+</div>
 </section>
 {% else %}
 <p>No animals yet. <a href="{{ url_for('animals') }}">Add one</a>.</p>

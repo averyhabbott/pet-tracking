@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% block title %}Feeding list{% endblock %}
+{% block body %}
+<header class="title"><h1>Feeding list</h1><p>{{ today }} &middot; <b>{{ total }}</b> to feed</p></header>
+<p class="tabs">{% for n, label in [(0, 'Due now'), (1, 'By tomorrow'), (7, 'This week')] %}<a href="{{ url_for('feeding_list', days=n or none) }}"{% if days == n %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</p>
+{% if groups %}
+<form method="post" class="panel feedlist">
+<label class="pick all"><input type="checkbox" id="all"> <b>Select all</b></label>
+{% for g in groups %}
+<fieldset>
+<legend><b>{{ g.title }}</b>{% if g.extra %} <span class="soft">{{ g.extra }}</span>{% endif %}<span class="total">&times;{{ g.count }}</span></legend>
+{% for a in g.animals %}
+<label class="pick"><input type="checkbox" name="animal" value="{{ a.id }}">{{ ui.thumb(a.photo, a.name) }}<b>{{ a.name }}</b>
+<span class="soft{% if a.task.state == 'overdue' %} late{% endif %}">{{ a.task.text }}</span>{% if g.animals|length > 1 or a.food_count and a.food_count > 1 %}<span class="total">&times;{{ a.food_count or 1 }}</span>{% endif %}</label>
+{% endfor %}
+</fieldset>
+{% endfor %}
+<div class="bar"><button class="primary">Log as fed</button><span class="soft">Logs each animal's usual meal, now.</span></div>
+</form>
+<script>
+const all = document.getElementById('all'), boxes = [...document.querySelectorAll('[name=animal]')];
+all.addEventListener('change', () => boxes.forEach(b => b.checked = all.checked));
+boxes.forEach(b => b.addEventListener('change', () => all.checked = boxes.every(x => x.checked)));
+</script>
+{% else %}<p>Everyone is fed.</p>{% endif %}
+{% endblock %}

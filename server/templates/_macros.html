@@ -1,0 +1,53 @@
+{% macro icon(name) %}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+{%- if name == 'feed' %}<path d="M4 10a8 6 0 0 1 16 0zM3.5 13.5h17M4 17h16a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3z"/>
+{%- elif name == 'clean' %}<path d="M20 3l-8 8M8.5 9.5l6 6M8.5 9.5C6 11 4 14 3 20c6 1 10-1 11.5-4.5M8 20l1.5-3M5 17l2-1"/>
+{%- elif name == 'weight' %}<path d="M12 4v16M7 20h10M4 7h16M4 7l-2.5 7a3 3 0 0 0 5 0zM20 7l-2.5 7a3 3 0 0 0 5 0z"/>
+{%- elif name == 'shed' %}<path d="M5 20c6 0 7-3 4-6s-2-7 4-7h3M16 4v6l4-3zM12 20h8" stroke-dasharray="3 2.2"/>
+{%- elif name == 'note' %}<path d="M5 4h14v16H5zM8.5 9h7M8.5 13h7M8.5 17h4"/>
+{%- elif name == 'birthday' %}<path d="M4 20h16v-8H4zM4 15.5c2.7 2 5.3-2 8 0s5.3-2 8 0M12 12V8M12 5.5v-1"/>
+{%- elif name == 'home' %}<path d="M4 11l8-7 8 7v9h-6v-6h-4v6H4z"/>
+{%- elif name == 'records' %}<path d="M4 6h16v14H4zM4 10.5h16M8.5 3v5M15.5 3v5"/>
+{%- elif name == 'camera' %}<path d="M3 7h12v10H3zM15 11l6-3.5v9L15 13"/>
+{%- elif name == 'environment' %}<path d="M10 14V5a2 2 0 0 1 4 0v9a4 4 0 1 1-4 0zM12 9v8"/>
+{%- elif name == 'settings' %}<path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4"/>
+{%- elif name == 'edit' %}<path d="M5 19l1-4L16 5l3 3L9 18z"/>
+{%- endif %}</svg>{% endmacro %}
+
+{% macro thumb(photo, name) %}<span class="thumb">{% if photo %}<img src="{{ url_for('photo', name=photo) }}" alt="" loading="lazy">{% else %}{{ name[:1] }}{% endif %}</span>{% endmacro %}
+
+{% macro log_url(kind, animal_id) %}{{ url_for('log', kind=kind, animal=animal_id) }}{% endmacro %}
+
+{% macro entry(e, show_animal=true) %}
+<li class="entry"><span class="mark {{ e.group }}{% if e.kind == 'refused' %} refused{% endif %}">{{ icon(e.group) }}</span>
+<span class="time">{{ e.time }}</span>
+{% if show_animal %}<a class="who" href="{{ url_for('animal_page', animal_id=e.animal_id) }}">{{ thumb(e.photo, e.animal) }}{{ e.animal }}</a>{% endif %}
+<span class="what"><b>{{ e.title }}</b>{% if e.extra %} <span class="soft">&middot; {{ e.extra }}</span>{% endif %}
+{% if e.notes %}<span class="soft notes">{{ e.notes }}</span>{% endif %}</span>
+<a class="edit" href="{{ url_for('edit_entry', src=e.src, entry_id=e.id) }}" aria-label="Edit {{ e.animal }}: {{ e.summary }}">{{ icon('edit') }}</a></li>
+{% endmacro %}
+
+{% macro day_list(days, today, show_animal=true) %}
+{% for d in days %}
+<section class="day">
+<h3>{{ d.text }}{% if d.date.year != today.year %} {{ d.date.year }}{% endif %}{% if d.date == today %} <em>Today</em>{% endif %}<span>{{ d.count }} entr{{ 'y' if d.count == 1 else 'ies' }}</span></h3>
+<ul>
+{% for row in d.rows %}
+{% if row.title %}
+<li><details><summary class="entry"><span class="mark stack {{ row.group }}{% if row.kind == 'refused' %} refused{% endif %}">{{ icon(row.group) }}</span>
+<span class="time">{{ row.time }}</span><span class="what"><b>{{ row.title }}</b> <span class="soft">&middot; {{ row.names }}</span></span></summary>
+<ul>{% for e in row['items'] %}{{ entry(e, show_animal) }}{% endfor %}</ul></details></li>
+{% else %}{{ entry(row['items'][0], show_animal) }}{% endif %}
+{% endfor %}
+</ul>
+</section>
+{% endfor %}
+{% endmacro %}
+
+{% macro meal_inputs(v) %}
+<label>Food <input name="food" maxlength="80" placeholder="Rat Frozen" value="{{ v.food if v }}"></label>
+<div class="pair">
+<label>How many <input name="food_count" type="number" min="1" max="1000" value="{{ v.food_count if v and v.food_count }}"></label>
+<label>Size <input name="food_size" maxlength="40" placeholder="Rat Small" value="{{ v.food_size if v }}"></label>
+</div>
+<label>Meal weight (g) <input name="food_grams" type="number" min="0.1" step="0.1" inputmode="decimal" value="{{ '%g'|format(v.food_grams) if v and v.food_grams }}"></label>
+{% endmacro %}

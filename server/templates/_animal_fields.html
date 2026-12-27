@@ -1,7 +1,27 @@
-<label>Name <input name="name" maxlength="40" required value="{{ animal.name if animal }}"></label>
+{% import "_macros.html" as ui with context %}
+{% macro text(label, name, limit) %}<label>{{ label }} <input name="{{ name }}" maxlength="{{ limit }}" value="{{ animal[name] if animal }}"></label>{% endmacro %}
+{% macro number(label, name, low=0, high=150, step=0.1) %}<label>{{ label }} <input name="{{ name }}" type="number" min="{{ low }}" max="{{ high }}" step="{{ step }}" value="{{ '%g'|format(animal[name]) if animal and animal[name] is not none }}"></label>{% endmacro %}
+{% macro choice(label, name, options) %}<label>{{ label }} <select name="{{ name }}"><option value="">Unknown</option>{% for o in options %}<option{% if animal and animal[name] == o %} selected{% endif %}>{{ o }}</option>{% endfor %}</select></label>{% endmacro %}
+<label>Name (shown on tags) <input name="name" maxlength="40" required value="{{ animal.name if animal }}"></label>
+{{ text('Full name', 'full_name', 80) }}
+{{ text('Species', 'species', 80) }}
+{{ text('Morph', 'morph', 80) }}
+<div class="pair">{{ choice('Sex', 'sex', ['Male', 'Female']) }}
+<label>Born <input type="date" name="born" value="{{ animal.born or '' if animal }}"></label></div>
+<div class="pair">{{ text('Breeder', 'breeder', 80) }}{{ choice('Origin', 'bred', ['Captive bred', 'Wild caught']) }}</div>
+{{ text('Lives in', 'enclosure', 80) }}
+<h2>Feeding</h2>
 <label>Feed every (days) <input name="interval_days" type="number" min="1" max="365" required value="{{ animal.interval_days if animal else 1 }}"></label>
-<label>Buttons
+<p class="soft">Usual meal, logged when you press Fed here or on a tag:</p>
+{{ ui.meal_inputs(animal) }}
+<label>Tag buttons
 <select name="buttons">
 <option value="1">Fed only</option>
 <option value="2"{% if animal and animal.two_buttons %} selected{% endif %}>Fed and refused</option>
 </select></label>
+<h2>Reminders</h2>
+<p class="soft">Leave blank for no reminder.</p>
+<div class="pair">{{ number('Full clean every (days)', 'clean_days', 1, 3650, 1) }}{{ number('Weigh every (days)', 'weigh_days', 1, 3650, 1) }}</div>
+<h2>Target ranges</h2>
+<div class="pair">{{ number('Lowest temp (°F)', 'temp_min') }}{{ number('Highest temp (°F)', 'temp_max') }}</div>
+<div class="pair">{{ number('Lowest humidity (%)', 'humidity_min') }}{{ number('Highest humidity (%)', 'humidity_max') }}</div>
