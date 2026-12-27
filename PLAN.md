@@ -17,7 +17,7 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
 - Install or update on the Pi: `bash server/install.sh` as the normal user.
 - Tests: `python server/tests/test_server.py`.
 - No login. Anyone on the home network can use it, so don't expose the port to the internet.
-- Timezone and the HUNGRY time are on the Settings page (defaults: America/Chicago, 5:00 AM).
+- Timezone, the HUNGRY time and the tag check-in interval are on the Settings page (defaults: America/Chicago, 5:00 AM, 15 minutes).
 
 **Tag firmware (`tag/`):** built per screen size from the same source. WiFi details and the Pi's hostname come from `.env` at build time (see `.env.example`).
 - Finds the Pi by hostname once, then remembers its IP and looks it up again only if that stops answering.
@@ -28,7 +28,7 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
 - Request: `mac`, `board`, `width`, `height`, `firmware`, `events: [{id, type, animal_id, at}]`. `type` is `fed`, `refused` or `undo`; `at` is UTC epoch seconds, or null for "now".
 - Each event `id` must be unique per tag forever (also across reboots). Resending the same `id` is safe.
 - `animal_id` is the animal the tag was showing when pressed, so queued presses survive a reassignment.
-- Response: `server_time`, `next_wake` (the next 5:00 AM, which also serves as the daily check-in), per-event `results`, `tz` and `flip_minutes` (so a tag can work out its status offline), and `animal` (display text and status, or null if unassigned). Drop an event from the queue once it has any result.
+- Response: `server_time`, `next_wake` (the next check-in or the HUNGRY time, whichever is sooner), per-event `results`, `tz` and `flip_minutes` (so a tag can work out its status offline), and `animal` (display text and status, or null if unassigned). Drop an event from the queue once it has any result.
 
 ## Modularity requirements
 - Everything is managed from the web page, and nothing is hardcoded.
@@ -56,9 +56,9 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
 - Deep-sleeps between wakes. Wakes on:
   - a button press
   - 5:00 AM on the due date
-  - a daily check-in (time sync and config changes)
+  - a regular check-in (time sync, config changes and feedings logged elsewhere). Every 15 minutes while on USB power, set on the Settings page; lengthen it if tags move to battery.
 - Button presses made while offline are queued and sent when the tag reconnects. The tag shows NOT SENT and retries every minute for 5 minutes, then every 15 minutes.
-- A feeding logged on the web page or another tag doesn't show on a sleeping tag until its next check-in. The server sets that time (`next_wake`), so it can be made more frequent without reflashing.
+- A feeding logged on the web page or another tag doesn't show on a sleeping tag until its next check-in.
 
 ## Hardware
 | Item | Status | Notes |

@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_by_animal ON events (animal_id, type, at);
 """
-DEFAULTS = {"timezone": "America/Chicago", "flip_time": "05:00"}
+DEFAULTS = {"timezone": "America/Chicago", "flip_time": "05:00", "check_in_minutes": "15"}
 
 
 def connect(path: str) -> sqlite3.Connection:

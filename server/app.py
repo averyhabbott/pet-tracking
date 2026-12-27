@@ -123,7 +123,8 @@ def create_app(database: str) -> Flask:
         tag = con.execute("SELECT animal_id FROM tags WHERE mac = ?", (mac,)).fetchone()
         animal = find_animal(tag["animal_id"]) if tag["animal_id"] else None
         flip, tz = rules()
-        return jsonify(server_time=now, next_wake=feeding.next_flip(now, flip, tz), results=results,
+        check_in = now + 60 * int(db.settings(con)["check_in_minutes"])
+        return jsonify(server_time=now, next_wake=min(check_in, feeding.next_flip(now, flip, tz)), results=results,
                        flip_minutes=flip.hour * 60 + flip.minute, tz=feeding.posix_tz(tz.key),
                        animal=describe(animal, now) if animal else None)
 
@@ -223,10 +224,13 @@ def create_app(database: str) -> Flask:
         con = get_db()
         if request.method == "POST":
             flip, zone = request.form.get("flip_time", ""), request.form.get("timezone", "")
+            minutes = request.form.get("check_in_minutes", type=int)
             if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", flip) or zone not in available_timezones():
                 abort(400, "Enter a valid time and timezone.")
+            if minutes is None or not 1 <= minutes <= 1440:
+                abort(400, "Enter a check-in interval of 1 to 1440 minutes.")
             con.executemany("UPDATE settings SET value = ? WHERE key = ?",
-                            [(flip, "flip_time"), (zone, "timezone")])
+                            [(flip, "flip_time"), (zone, "timezone"), (str(minutes), "check_in_minutes")])
             con.commit()
             flash("Saved.")
             return redirect(url_for("settings"))

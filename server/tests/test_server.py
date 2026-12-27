@@ -106,6 +106,15 @@ class Web(unittest.TestCase):
         self.assertEqual((r["tz"], r["flip_minutes"]), ("CST6CDT,M3.2.0,M11.1.0", 300))
         self.assertEqual(r["animal"]["display_name"], "Zoe's ?")
 
+    def test_next_wake_is_check_in_or_flip(self):
+        self.assertEqual(self.sync()["next_wake"], self.now + 15 * 60)
+        self.now = at(2026, 1, 2, 4, 50)
+        self.assertEqual(self.sync()["next_wake"], at(2026, 1, 2, 5))
+        form = dict(flip_time="05:00", timezone="America/Chicago")
+        self.assertEqual(self.c.post("/settings", data=dict(form, check_in_minutes=0)).status_code, 400)
+        self.c.post("/settings", data=dict(form, check_in_minutes=2))
+        self.assertEqual(self.sync()["next_wake"], self.now + 120)
+
     def test_late_undo_leaves_newer_event(self):
         self.add()
         t = self.now
@@ -140,8 +149,8 @@ class Web(unittest.TestCase):
             self.assertNotIn(b"<b>x</b>", r.data)
         self.assertEqual(self.c.get("/animals/77").status_code, 404)
         self.assertEqual(self.c.post("/animals", data=dict(name="", interval_days=1)).status_code, 400)
-        self.assertEqual(self.c.post("/settings", data=dict(flip_time="99:00", timezone="UTC")).status_code, 400)
-        self.assertEqual(self.c.post("/settings", data=dict(flip_time="06:30", timezone="America/Denver")).status_code, 302)
+        self.assertEqual(self.c.post("/settings", data=dict(flip_time="99:00", timezone="UTC", check_in_minutes=15)).status_code, 400)
+        self.assertEqual(self.c.post("/settings", data=dict(flip_time="06:30", timezone="America/Denver", check_in_minutes=30)).status_code, 302)
         self.assertIn(b"06:30", self.c.get("/settings").data)
         self.assertEqual(self.c.post("/animals/1/log", data=dict(type="fed"), headers={"Origin": "http://evil.test"}).status_code, 403)
 
