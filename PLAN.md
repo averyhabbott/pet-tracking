@@ -43,12 +43,14 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
 - **Due date:** the date of the last feeding plus N days. Daily feeders use N = 1.
 - **5:00 AM flip:** on or after the due date, the display shows HUNGRY at 5:00 AM, unless a feeding was already logged that day.
   - Purpose: no false HUNGRY at 1 AM bedtime, and a 4 AM feeding skips that day's flip.
-- **Buttons:** (Menu = FED, Exit = REFUSED, rotary press = check in now)
+- **Buttons:** (Menu = FED, Exit = REFUSED, wheel = menu)
   - **FED:** logs a feeding.
   - **REFUSED:** two-button animals only. Logs a refusal; the due date does not change (option C).
   - **Long press on FED (about 2 s):** undoes the last event.
+  - **Wheel (turn or press):** opens a menu with check in now, tag info and undo last entry. Turn to move, press to select, Exit to go back. It closes after 30 s.
 
 ## Display content
+- **Button labels:** drawn on the right edge beside the real buttons: FED at the top, a wheel symbol in the middle, REFUSED at the bottom (two-button animals only). NOT SENT and OFFLINE show at the bottom left.
 - **FED:** animal name; "FED"; date and time of the feeding; "Due:" date (hidden for daily feeders).
 - **HUNGRY:** animal name; "HUNGRY"; last fed date and time; last refused date and time if it's newer than the last feeding.
 
@@ -89,6 +91,8 @@ From the Elecrow schematics. Button pins (both boards) and 4.2" display pins als
 Text and all five button inputs work on both boards with `display-test/`. Full refresh takes about 0.7 s on the 2.13" and 1.2 s on the 4.2".
 - **2.13" usable area:** 250 x 122 in landscape. Controller memory is 128 rows; the bottom 6 are hidden, so layouts must stay in the top 122.
 - **2.13" mirroring:** panel setting register 0x00 needs 0xF3, not Elecrow's 0xF7, or our image comes out mirrored.
+- **Quick refresh:** moving through the menu uses Elecrow's no-flash waveform (about 0.65 s in total on the 2.13"). Leaving the menu does a full refresh to clear any traces.
+- **Button positions:** all on the right edge. Label heights in `tag/include/board.h` come from Elecrow's photos and drawings.
 
 ### Vendor sources
 Schematics, manuals and example code. Vendor PDFs are kept locally in `CrowPanel docs/`, which is git-ignored.

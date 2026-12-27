@@ -16,10 +16,14 @@ namespace {
 constexpr uint16_t WHITE = 1, BLACK = 0;
 constexpr bool SMALL = SCREEN_W < 300;
 constexpr int MARGIN = SMALL ? 8 : 16;
-constexpr int TEXT_W = SCREEN_W - 2 * MARGIN;
+constexpr int WHEEL_W = SMALL ? 20 : 34;  // strip on the right for the wheel symbol
+constexpr int TEXT_W = SCREEN_W - MARGIN - WHEEL_W - 4;
 
 GFXcanvas1 canvas(NATIVE_W, NATIVE_H);
 RTC_DATA_ATTR uint32_t shownHash = 0;  // survives deep sleep, like the e-paper image
+uint8_t shown[NATIVE_W / 8 * NATIVE_H];  // what the panel shows, once drawn since waking
+bool shownValid = false;
+bool menuOpen = false;  // the first menu screen gets a full refresh, later ones a quick one
 
 int widthOf(const String &s, const GFXfont *font) {
   int16_t x, y;
@@ -74,7 +78,33 @@ void begin() {
   canvas.fillScreen(WHITE);
 }
 
-void present() {
+// Tab on the right edge, pointing at the button beside it.
+void buttonLabel(const char *label, int centerY) {
+  constexpr int H = SMALL ? 19 : 32, ARROW = SMALL ? 5 : 8, PAD = SMALL ? 5 : 9;
+  const int w = widthOf(label, &LabelFont) + ARROW + 3 * PAD, x = SCREEN_W - w, top = centerY - H / 2;
+  canvas.drawRoundRect(x, top, w + 8, H, 5, BLACK);
+  if (!SMALL) canvas.drawRoundRect(x + 1, top + 1, w + 8, H - 2, 4, BLACK);
+  text(label, x + PAD, centerY + (SMALL ? 5 : 8), &LabelFont);
+  const int tip = SCREEN_W - PAD + 1;
+  canvas.fillTriangle(tip - ARROW, centerY - ARROW, tip - ARROW, centerY + ARROW, tip, centerY, BLACK);
+}
+
+// Up and down arrows, with menu lines or OK between them.
+void wheelLabel(bool ok) {
+  constexpr int R = SMALL ? 6 : 10, GAP = SMALL ? 11 : 18, X = SCREEN_W - WHEEL_W / 2 - 1;
+  canvas.fillTriangle(X - R, WHEEL_Y - GAP, X + R, WHEEL_Y - GAP, X, WHEEL_Y - GAP - R, BLACK);
+  canvas.fillTriangle(X - R, WHEEL_Y + GAP, X + R, WHEEL_Y + GAP, X, WHEEL_Y + GAP + R, BLACK);
+  if (ok) {
+    const GFXfont *f = SMALL ? nullptr : &FreeSansBold9pt7b;  // the built-in font is the only one small enough
+    const int w = SMALL ? 11 : widthOf("OK", f);
+    text("OK", X - w / 2, SMALL ? WHEEL_Y - 3 : WHEEL_Y + 6, f);
+  } else {
+    constexpr int T = SMALL ? 2 : 3, STEP = SMALL ? 5 : 8;
+    for (int i = -1; i <= 1; i++) canvas.fillRect(X - R, WHEEL_Y + i * STEP - T / 2, 2 * R + 1, T, BLACK);
+  }
+}
+
+void present(bool fast = false) {
   uint32_t hash = 2166136261u;
   for (size_t i = 0; i < NATIVE_W / 8 * NATIVE_H; i++) hash = (hash ^ canvas.getBuffer()[i]) * 16777619u;
   if (hash == shownHash) {
@@ -86,32 +116,40 @@ void present() {
   for (size_t i = 0; i < NATIVE_W / 8 * NATIVE_H; i++) Serial.printf("%02x", canvas.getBuffer()[i]);
   Serial.println("\nEND");
 #endif
-  const bool ok = epdShow(canvas.getBuffer());
-  Serial.printf("screen: %s\n", ok ? "updated" : "FAILED");
+  fast = fast && shownValid;
+  const uint32_t start = millis();
+  const bool ok = fast ? epdShowFast(canvas.getBuffer(), shown) : epdShow(canvas.getBuffer());
+  Serial.printf("screen: %s%s in %lu ms\n", ok ? "updated" : "FAILED", fast ? " (quick)" : "",
+                (unsigned long)(millis() - start));
   shownHash = ok ? hash : 0;
+  shownValid = ok;
+  if (ok) memcpy(shown, canvas.getBuffer(), sizeof shown);
 }
 }  // namespace
 
 void showAnimal(const AnimalView &v) {
-  constexpr int NAME_Y = SMALL ? 21 : 44, BAND_Y = SMALL ? 29 : 72, BAND_H = SMALL ? 45 : 92;
-  constexpr int STATUS_Y = SMALL ? 69 : 145, LINE1_Y = SMALL ? 93 : 212, LINE2_Y = SMALL ? 114 : 256;
+  constexpr int NAME_Y = SMALL ? 18 : 60, BAND_Y = SMALL ? 24 : 92, BAND_H = SMALL ? 41 : 80;
+  constexpr int STATUS_Y = SMALL ? 60 : 158, LINE1_Y = SMALL ? 81 : 204, LINE2_Y = SMALL ? 98 : 238;
+  constexpr int BAND_W = SCREEN_W - WHEEL_W - 4;
+  menuOpen = false;
   begin();
+  buttonLabel("FED", TOP_BUTTON_Y);
+  wheelLabel(false);
+  if (v.canRefuse) buttonLabel("REFUSED", BOTTOM_BUTTON_Y);
 
-  int nameW = TEXT_W;
+  const int nameW = SCREEN_W - 2 * MARGIN - (SMALL ? 54 : 88);
   if (v.badge) {
-    const int w = widthOf(v.badge, &FreeSans9pt7b) + 10;
-    const int top = NAME_Y - (SMALL ? 17 : 22);
-    canvas.fillRect(SCREEN_W - MARGIN - w, top, w, 20, BLACK);
-    text(v.badge, SCREEN_W - MARGIN - w + 4, top + 15, &FreeSans9pt7b, WHITE);
-    nameW -= w + 8;
+    constexpr int H = SMALL ? 18 : 30;
+    canvas.fillRect(MARGIN, BOTTOM_BUTTON_Y - H / 2, widthOf(v.badge, &LabelFont) + 12, H, BLACK);
+    text(v.badge, MARGIN + 6, BOTTOM_BUTTON_Y + (SMALL ? 5 : 8), &LabelFont, WHITE);
   }
   if (SMALL) fitted(v.name, NAME_Y, nameW, {&FreeSansBold12pt7b, &FreeSansBold9pt7b});
   else fitted(v.name, NAME_Y, nameW, {&FreeSansBold18pt7b, &FreeSansBold12pt7b, &FreeSansBold9pt7b});
 
   // HUNGRY is white on black so it stands out from across the room.
-  if (v.hungry) canvas.fillRect(0, BAND_Y, SCREEN_W, BAND_H, BLACK);
+  if (v.hungry) canvas.fillRect(0, BAND_Y, BAND_W, BAND_H, BLACK);
   const char *status = v.hungry ? "HUNGRY" : "FED";
-  text(status, (SCREEN_W - widthOf(status, &StatusFont)) / 2, STATUS_Y, &StatusFont, v.hungry ? WHITE : BLACK);
+  text(status, (BAND_W - widthOf(status, &StatusFont)) / 2, STATUS_Y, &StatusFont, v.hungry ? WHITE : BLACK);
 
   auto detail = [](const String &label, time_t t, int y) {
     const GFXfont *f = SMALL ? &FreeSans9pt7b : &FreeSans12pt7b;
@@ -133,7 +171,9 @@ void showMessage(const char *title, const char *line1, const char *line2, const 
   const GFXfont *f = SMALL ? &FreeSans9pt7b : &FreeSans12pt7b;
   const int step = SMALL ? 22 : 36;
   int y = SMALL ? 28 : 70;
+  menuOpen = false;
   begin();
+  wheelLabel(false);
   fitted(title, y, TEXT_W, {SMALL ? &FreeSansBold12pt7b : &FreeSansBold18pt7b});
   y += SMALL ? 32 : 56;
   for (const char *line : {line1, line2, line3}) {
@@ -141,4 +181,33 @@ void showMessage(const char *title, const char *line1, const char *line2, const 
     y += step;
   }
   present();
+}
+
+void showMenu(const char *const *items, size_t count, size_t selected, const char *note) {
+  constexpr int ROW = SMALL ? 27 : 56, TOP = SMALL ? 8 : 24, W = SCREEN_W - WHEEL_W - 8;
+  const GFXfont *f = SMALL ? &FreeSansBold9pt7b : &FreeSansBold12pt7b;
+  begin();
+  wheelLabel(true);
+  buttonLabel("BACK", BOTTOM_BUTTON_Y);
+  for (size_t i = 0; i < count; i++) {
+    const int y = TOP + i * ROW;
+    if (i == selected) canvas.fillRoundRect(2, y, W, ROW - 3, 4, BLACK);
+    text(items[i], MARGIN + 2, y + ROW / 2 + (SMALL ? 5 : 7), f, i == selected ? WHITE : BLACK);
+  }
+  if (note) text(note, MARGIN, BOTTOM_BUTTON_Y + (SMALL ? 5 : 7), SMALL ? &FreeSans9pt7b : &FreeSans12pt7b);
+  present(menuOpen);
+  menuOpen = true;
+}
+
+void showInfo(const char *const *lines, size_t count) {
+  constexpr int STEP = SMALL ? 19 : 38;
+  int y = SMALL ? 16 : 44;
+  begin();
+  buttonLabel("BACK", BOTTOM_BUTTON_Y);
+  for (size_t i = 0; i < count; i++, y += STEP) {
+    // The last lines sit beside the BACK label.
+    const int w = y > BOTTOM_BUTTON_Y - STEP ? SCREEN_W - MARGIN - (SMALL ? 76 : 124) : SCREEN_W - 2 * MARGIN;
+    fitted(lines[i], y, w, {SMALL ? &FreeSans9pt7b : &FreeSans12pt7b, &FreeSans9pt7b});
+  }
+  present(true);
 }
