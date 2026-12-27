@@ -125,7 +125,7 @@ Schematics, manuals and example code. Vendor PDFs are kept locally in `CrowPanel
 
 Replacing SnekLog comes before the touchscreen, and doesn't wait for steps 4 and 5:
 1. Tailscale on the Pi (done 2026-12-26) and both phones.
-2. Nightly database backup to a private GitHub repo (`server/backup.py`, set up with `server/setup_backup.sh`). Runs at 3:30 AM, or at the next start if the Pi was off. The dashboard warns if none has worked for 2.5 days. Running on the Pi since 2026-12-26; a restore from GitHub matched the live data.
+2. Nightly database backup to a private GitHub repo (`server/backup.py`, set up with `server/setup_backup.sh`). Runs at 3:30 AM, or at the next start if the Pi was off. The dashboard warns if none has worked for 2.5 days. Tested on the Pi, including a restore from GitHub. Paused since 2026-12-27 and the backup repo emptied, because the app only holds example data. Turn it back on after the SnekLog import: `sudo systemctl enable --now pet-tracking-backup.timer`. Don't back up example data.
 3. Add and remove feedings on the web page with a date and time. Built 2026-12-27 with the new dashboard.
 4. Anything else used in SnekLog (weights, sheds, notes and so on; list needed from Avery), and its history if it can be exported.
 
@@ -142,7 +142,13 @@ Goal: show live camera video, temperature and humidity, and switched outlets on 
   - All three low-quality streams plus one high-quality stream ran at a full 25 fps for 40 s, using about 6% of one CPU core.
 - Next: watch it on a phone, then away from home over Tailscale. Then build it into the dashboard, with cameras added and assigned to animals on the web page.
 
-**Temperature/humidity sensors and switched outlets:** all Govee. Models needed from Avery. To check: reading the sensors over Bluetooth from the Pi, and whether the outlets can be controlled locally or only through Govee's cloud.
+**Temperature/humidity sensors and switched outlets:** all Govee.
+- **Read-only (Avery, 2026-12-27): never switch an outlet, by any route, including in tests. Live animals depend on them.** Bluetooth is for listening to broadcasts only: no connections, no commands. The dashboard shows state and has no switch.
+- A 40-second scan from the Pi's permanent spot (2026-12-27) heard ten H5075 sensors, three H5082 dual outlets and one H706C. The Pi's Bluetooth is normally off and was turned off again afterwards.
+- H5075 broadcasts temperature, humidity and battery without a connection: manufacturer ID 0xEC88, then a zero byte, a 3-byte number N, and a battery byte. Celsius is N / 10000, humidity is (N mod 1000) / 10. Readings matched the displays on Graham's and Jack's cameras.
+- **Adding a sensor (built 2026-12-27):** "Add a sensor" is on each animal's page, the Environment tab and Settings > Sensors. It lists the sensors the Pi hears with live readings; pick the one that matches the sensor's screen, name it and choose the animal. An animal can have several.
+  - `server/sensors.py` is the listener, a separate service (`pet-tracking-sensors`, set up by `server/install.sh`, which also turns Bluetooth on). It scans passively, so the radio never transmits; checked with `btmon` on the Pi. `server/govee.py` reads the broadcasts. All ten sensors come through this way.
+- To do: Avery matches each sensor to its enclosure on the web page. Find out whether the H5082 broadcast includes on/off state: heard passively it sends only its name, and the extra data came from an active scan's reply.
 
 ## Dashboard design (decided 2026-12-27)
 Modeled on SnekLog's collection page, always dark. On the Pi since 2026-12-27, with example data.
@@ -171,6 +177,7 @@ Modeled on SnekLog's collection page, always dark. On the Pi since 2026-12-27, w
 - Whether the board can read its battery voltage.
 - Which SnekLog records besides feedings are needed, and whether SnekLog can export its history.
 - Manually add/remove feedings from db via web GUI (with date/time). Scheduled as step 3 of replacing SnekLog.
+- Migrate "Refused" button to up/down menu on tags, replace with "Maintenance" button to log enclosure maintenance.  With the "Refused" tucked away, there's no reason to differentiate tag types - all animals will now get fed & refused (all animals get maintenance as well).
 
 ## Notes for Claude
 - SnekLog export is in the sneklog-dump folder and has been gitignored.

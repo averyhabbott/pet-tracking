@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Install or update the feeding server on the Pi. Run as your normal user:
 #   bash server/install.sh
+# It also installs the Bluetooth listener for temperature sensors and turns Bluetooth on.
 # The database lives in /var/lib/pet-tracking and is kept across updates.
 set -euo pipefail
 [ "$(id -u)" -ne 0 ] || { echo "Run this as your normal user, not with sudo."; exit 1; }
@@ -27,12 +28,34 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 UNIT
+# Receive only: sensors.py never transmits. The + line turns Bluetooth on, which needs root.
+sudo tee /etc/systemd/system/pet-tracking-sensors.service >/dev/null <<UNIT
+[Unit]
+Description=Pet sensor listener (Bluetooth, receive only)
+After=bluetooth.service pet-tracking.service
+StartLimitIntervalSec=0
+
+[Service]
+User=$(id -un)
+WorkingDirectory=$PWD
+Environment=PET_DB=/var/lib/pet-tracking/pets.db
+ExecStartPre=+/bin/sh -c 'for r in /sys/class/rfkill/*; do if [ "\$\$(cat \$\$r/type)" = bluetooth ]; then echo 0 > \$\$r/soft; fi; done; sleep 2'
+ExecStart="$PWD/.venv/bin/python" sensors.py
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+UNIT
 sudo systemctl daemon-reload
-sudo systemctl enable pet-tracking
+sudo systemctl enable pet-tracking pet-tracking-sensors
 sudo systemctl restart pet-tracking
 
 for _ in $(seq 20); do
   if .venv/bin/python -c 'import urllib.request as u; u.urlopen("http://127.0.0.1:8080/", timeout=2)' 2>/dev/null; then
+    sudo systemctl restart pet-tracking-sensors
     echo "Running: http://$(hostname).local:8080"
     exit 0
   fi

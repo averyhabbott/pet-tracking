@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Sensors{% endblock %}
+{% block body %}
+<header class="title"><h1>Sensors</h1><span class="links"><a class="button" href="{{ url_for('find_sensor') }}">Add a sensor</a></span></header>
+{% for s in sensors %}
+<form method="post" action="{{ url_for('edit_sensor', sensor_id=s.id) }}" class="card row">
+<div>{% if s.temp_f is not none %}<strong>{{ '%.1f'|format(s.temp_f) }}°F &middot; {{ '%.0f'|format(s.humidity) }}%</strong><br>{% endif %}
+<span class="soft">{{ s.address }}{% if s.battery is not none %}<br>Battery {{ s.battery }}%{% endif %}{% if s.read_at %}<br>Last heard {{ fmt(s.read_at) }}{% endif %}</span></div>
+<label>Name <input name="name" maxlength="40" required value="{{ s.name }}"></label>
+<label>Animal
+<select name="animal_id">
+<option value="">Unassigned</option>
+{% for a in animals %}<option value="{{ a.id }}"{% if a.id == s.animal_id %} selected{% endif %}>{{ a.name }}</option>{% endfor %}
+</select></label>
+<button class="primary">Save</button>
+<button name="remove" value="1" class="quiet" formnovalidate onclick="return confirm('Remove this sensor? You can add it again later.')">Remove</button>
+</form>
+{% else %}<p>No sensors added yet.</p>{% endfor %}
+{% endblock %}

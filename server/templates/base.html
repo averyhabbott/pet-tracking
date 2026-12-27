@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
-{% set in_settings = ['settings', 'animals', 'tags', 'camera_settings'] %}
+{% set in_settings = ['settings', 'animals', 'tags', 'camera_settings', 'sensor_settings', 'find_sensor', 'add_sensor'] %}
 <nav>
 {% for ep, label, symbol, pages in [
   ('dashboard', 'Home', 'home', ['dashboard', 'feeding_list']), ('calendar', 'Records', 'records', ['calendar', 'history']),
@@ -22,7 +22,7 @@
 <main>
 {% macro subnav(items) %}<div class="subnav">{% for ep, label in items %}
 <a href="{{ url_for(ep) }}"{% if request.endpoint == ep %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</div>{% endmacro %}
-{% if request.endpoint in in_settings %}{{ subnav([('settings', 'General'), ('animals', 'Animals'), ('tags', 'Tags'), ('camera_settings', 'Cameras')]) }}
+{% if request.endpoint in in_settings %}{{ subnav([('settings', 'General'), ('animals', 'Animals'), ('tags', 'Tags'), ('camera_settings', 'Cameras'), ('sensor_settings', 'Sensors')]) }}
 {% elif request.endpoint in ['calendar', 'history'] %}{{ subnav([('calendar', 'Calendar'), ('history', 'History')]) }}{% endif %}
 {% for m in get_flashed_messages() %}<p class="notice" role="status">{{ m }}</p>{% endfor %}
 {% block body %}{% endblock %}

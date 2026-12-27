@@ -16,6 +16,7 @@ import backup
 import care
 import db
 import feeding
+import govee
 
 TZ, FIVE = ZoneInfo("America/Chicago"), time(5)
 MAC = "aa:bb:cc:dd:ee:ff"
@@ -357,6 +358,66 @@ class Web(unittest.TestCase):
         page = self.c.get("/environment").text
         self.assertNotIn("Too warm", page)
         self.assertIn("No reading since", page)
+
+    def hear(self, address="aa:bb:cc:00:1a:51", name="GVH5075_1A51", **over):
+        con = db.connect(os.path.join(self.dir.name, "t.db"))
+        db.hear(con, dict(dict(address=address, name=name, temp_f=91.8, humidity=41, battery=61, rssi=-79, at=self.now), **over))
+        con.commit()
+        con.close()
+
+    def test_adding_a_sensor_to_an_animal(self):
+        self.add()
+        self.assertIn("isn't hearing", self.c.get("/sensors/add").text)
+        self.hear()
+        self.hear("aa:bb:cc:00:93:f5", "<b>93F5")
+        page = self.c.get("/sensors/add?animal=1").text
+        self.assertIn("GVH5075_1A51", page)
+        self.assertIn("91.8", page)
+        self.assertNotIn("<b>93F5", page)
+        link = "/sensors/add/aa:bb:cc:00:1a:51?animal=1"
+        self.assertIn('value="1" selected', self.c.get(link).text)
+        self.assertEqual(self.c.post(link, data=dict(name="", animal_id=1)).status_code, 400)
+        self.assertEqual(self.c.post(link, data=dict(name="Warm side", animal_id=99)).status_code, 400)
+        self.assertTrue(self.c.post(link, data=dict(name="Warm side", animal_id=1)).location.endswith("/animals/1"))
+        page = self.c.get("/animals/1").text
+        self.assertIn("Warm side", page)
+        self.assertIn("91.8", page)
+        self.assertNotIn("GVH5075_1A51", self.c.get("/sensors/add").text)  # not offered twice
+        self.assertTrue(self.c.post(link, data=dict(name="Again", animal_id=1)).location.endswith("/sensors"))
+        self.now += 60
+        self.hear(name="", temp_f=70.5, battery=9)  # later readings follow it
+        page = self.c.get("/environment").text
+        self.assertIn("70.5", page)
+        self.assertIn("Battery low", page)
+        self.c.post("/sensors/1", data=dict(name="Cool side", animal_id=""))
+        self.assertNotIn("Cool side", self.c.get("/animals/1").text)
+        self.assertIn("Cool side", self.c.get("/sensors").text)
+        self.c.post("/sensors/1", data=dict(remove=1))
+        self.assertIn("GVH5075_1A51", self.c.get("/sensors/add").text)  # can be added again
+        self.now += 3600
+        self.assertNotIn("GVH5075_1A51", self.c.get("/sensors/add").text)
+        self.assertEqual(self.c.get("/sensors/add/00:00:00:00:00:00").status_code, 404)
+
+
+class Broadcasts(unittest.TestCase):
+    """Real broadcasts heard from the Pi, except where noted."""
+    SENSOR = "0d09475648353037355f34383630030388ec02010509ff88ec0007c0c93800"
+
+    def test_sensor(self):
+        self.assertEqual(govee.decode(bytes.fromhex(self.SENSOR)),
+                         ("GVH5075_4860", {"temp_f": 123.4, "humidity": 10.5, "battery": 56}))
+
+    def test_below_freezing(self):  # made up: -1.2 C, 45.6%
+        self.assertEqual(govee.climate(bytes.fromhex("0080 30a8 3800")), {"temp_f": 29.8, "humidity": 45.6, "battery": 56})
+
+    def test_other_devices_and_damaged_data_give_no_reading(self):
+        for data in ("020105130969686f6d656e745f48353038325f45384239",  # outlet
+                     "0201061109476f7665655f48373036435f3032343008ff4388ec00020100", "", "ff", "05ff88ec"):
+            self.assertIsNone(govee.decode(bytes.fromhex(data))[1])
+        whole = bytes.fromhex(self.SENSOR)
+        for end in range(len(whole)):
+            self.assertIsNone(govee.decode(whole[:end])[1])
+        self.assertIsNone(govee.climate(bytes.fromhex("007fffff3800")))
 
 
 class Upgrade(unittest.TestCase):

@@ -13,7 +13,7 @@
 </form>
 <form method="post" action="{{ url_for('retire_animal', animal_id=animal.id) }}">
 {% if animal.retired_at %}<button name="restore" value="1">Restore</button>
-{% else %}<button onclick="return confirm('Retire this animal? Its history is kept, and its tags and cameras become unassigned.')">Retire</button>{% endif %}
+{% else %}<button onclick="return confirm('Retire this animal? Its history is kept, and its tags, cameras and sensors become unassigned.')">Retire</button>{% endif %}
 </form>
 <script>
 // Phone photos are several MB, so shrink them before sending. This also turns them the right way up.

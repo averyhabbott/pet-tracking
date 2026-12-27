@@ -21,6 +21,9 @@ HISTORY_PAGE = 150
 PET_HISTORY = 15
 MAX_PHOTO = 4 * 1024 * 1024
 STALE_READING = 30 * 60
+NEARBY = 10 * 60  # sensors heard this recently can be added
+LISTENING = 2 * 60  # none heard for this long: the listener has probably stopped
+LOW_BATTERY = 15
 STREAM = re.compile(r"[a-z0-9_-]{1,40}")
 SEXES = ("", "Male", "Female")
 BRED = ("", "Captive bred", "Wild caught")
@@ -94,7 +97,8 @@ def environment(now: int, animal_id=None):
     sensors = []
     for r in con.execute("SELECT x.*, a.name AS animal, a.temp_min, a.temp_max, a.humidity_min, a.humidity_max "
                          "FROM sensors x " + pick, (animal_id, animal_id)):
-        s = dict(r, stale=r["read_at"] is None or now - r["read_at"] > STALE_READING)
+        s = dict(r, stale=r["read_at"] is None or now - r["read_at"] > STALE_READING,
+                 low_battery=r["battery"] is not None and r["battery"] <= LOW_BATTERY)
         for key, column, low, high in (("temp", "temp_f", "Too cool", "Too warm"),
                                        ("humidity", "humidity", "Too dry", "Too humid")):
             v, lo, hi = r[column], r[f"{key}_min"], r[f"{key}_max"]
@@ -210,6 +214,13 @@ def camera_form():
     if not 1 <= len(name) <= 40 or not STREAM.fullmatch(stream):
         abort(400, "Enter a name, and a stream name using only a-z, 0-9, - and _.")
     return name, stream, active_animal_id()
+
+
+def sensor_form():
+    name = text_field("name", 40)
+    if not name:
+        abort(400, "Enter a name.")
+    return name, active_animal_id()
 
 
 def create_app(database: str) -> Flask:
@@ -458,6 +469,56 @@ def create_app(database: str) -> Flask:
         sensors, outlets = environment(int(time.time()))
         return render_template("environment.html", sensors=sensors, outlets=outlets,
                                fmt=lambda t: feeding.format_time(t, tz))
+
+    # --- Sensors: sensors.py hears them, these pages say whose they are ---
+    @app.get("/sensors")
+    def sensor_settings():
+        _, tz = rules()
+        return render_template("sensors.html", sensors=environment(int(time.time()))[0], animals=active_animals(),
+                               fmt=lambda t: feeding.format_time(t, tz))
+
+    @app.get("/sensors/add")
+    def find_sensor():
+        now, animal_id = int(time.time()), request.args.get("animal", type=int)
+        heard = get_db().execute("SELECT h.*, s.id AS added FROM heard h LEFT JOIN sensors s ON s.address = h.address "
+                                 "WHERE h.read_at >= ? ORDER BY h.name, h.address", (now - NEARBY,)).fetchall()
+        return render_template("sensor_find.html", found=[h for h in heard if not h["added"]],
+                               added=sum(bool(h["added"]) for h in heard), now=now,
+                               listening=any(now - h["read_at"] <= LISTENING for h in heard),
+                               animal=find_animal(animal_id) if animal_id else None)
+
+    @app.route("/sensors/add/<address>", methods=["GET", "POST"])
+    def add_sensor(address):
+        con = get_db()
+        heard = con.execute("SELECT * FROM heard WHERE address = ?", (address,)).fetchone() or abort(
+            404, "The Pi hasn't heard that sensor lately. Go back and pick it from the list.")
+        if con.execute("SELECT 1 FROM sensors WHERE address = ?", (address,)).fetchone():
+            flash("That sensor is already added. You can change it here.")
+            return redirect(url_for("sensor_settings"))
+        start = request.args.get("animal", type=int)
+        if request.method == "GET":
+            return render_template("sensor_add.html", h=heard, animals=active_animals(), animal_id=start)
+        name, animal_id = sensor_form()
+        con.execute("INSERT INTO sensors (name, animal_id, address, temp_f, humidity, battery, read_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)", (name, animal_id, address, heard["temp_f"], heard["humidity"],
+                                                     heard["battery"], heard["read_at"]))
+        con.commit()
+        flash(f"{name} added" + (f" to {find_animal(animal_id)['name']}." if animal_id else "."))
+        if start and animal_id:
+            return redirect(url_for("animal_page", animal_id=animal_id))
+        return redirect(url_for("find_sensor"))  # there may be more to add
+
+    @app.post("/sensors/<int:sensor_id>")
+    def edit_sensor(sensor_id):
+        con = get_db()
+        if request.form.get("remove"):
+            con.execute("DELETE FROM sensors WHERE id = ?", (sensor_id,))
+        elif not con.execute("UPDATE sensors SET name = ?, animal_id = ? WHERE id = ?",
+                             (*sensor_form(), sensor_id)).rowcount:
+            abort(404)
+        con.commit()
+        flash("Sensor removed." if request.form.get("remove") else "Saved.")
+        return redirect(url_for("sensor_settings"))
 
     @app.get("/animals")
     def animals():

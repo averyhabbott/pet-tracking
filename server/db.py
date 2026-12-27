@@ -55,6 +55,15 @@ CREATE TABLE IF NOT EXISTS sensors (
     humidity REAL,
     read_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS heard (
+    address TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    temp_f REAL NOT NULL,
+    humidity REAL NOT NULL,
+    battery INTEGER NOT NULL,
+    rssi INTEGER NOT NULL,
+    read_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS outlets (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
@@ -65,7 +74,8 @@ CREATE TABLE IF NOT EXISTS outlets (
 # Added after the first release, so older databases get them at startup.
 MEAL = {"food": "TEXT NOT NULL DEFAULT ''", "food_size": "TEXT NOT NULL DEFAULT ''", "food_count": "INTEGER",
         "food_grams": "REAL"}
-NEW_COLUMNS = {"events": {**MEAL, "notes": "TEXT NOT NULL DEFAULT ''"}, "animals": {
+NEW_COLUMNS = {"events": {**MEAL, "notes": "TEXT NOT NULL DEFAULT ''"},
+               "sensors": {"address": "TEXT", "battery": "INTEGER"}, "animals": {
     **MEAL, "clean_days": "INTEGER", "weigh_days": "INTEGER", "born": "TEXT",
     "breeder": "TEXT NOT NULL DEFAULT ''", "bred": "TEXT NOT NULL DEFAULT ''", "enclosure": "TEXT NOT NULL DEFAULT ''",
     "full_name": "TEXT NOT NULL DEFAULT ''", "species": "TEXT NOT NULL DEFAULT ''",
@@ -91,6 +101,7 @@ def init(path: str) -> None:
         for name, kind in columns.items():
             if name not in have:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS sensor_address ON sensors (address)")
     con.executemany("INSERT OR IGNORE INTO settings VALUES (?, ?)", DEFAULTS.items())
     con.commit()
     con.close()
@@ -98,6 +109,16 @@ def init(path: str) -> None:
 
 def settings(con) -> dict:
     return {r["key"]: r["value"] for r in con.execute("SELECT key, value FROM settings")}
+
+
+def hear(con, r: dict) -> None:
+    """Save a sensor's broadcast: in the list of sensors nearby, and as its reading if it was added."""
+    con.execute("INSERT INTO heard (address, name, temp_f, humidity, battery, rssi, read_at) "
+                "VALUES (:address, :name, :temp_f, :humidity, :battery, :rssi, :at) ON CONFLICT (address) DO UPDATE SET "
+                "name = COALESCE(NULLIF(excluded.name, ''), name), temp_f = excluded.temp_f, humidity = excluded.humidity, "
+                "battery = excluded.battery, rssi = excluded.rssi, read_at = excluded.read_at", r)
+    con.execute("UPDATE sensors SET temp_f = :temp_f, humidity = :humidity, battery = :battery, read_at = :at "
+                "WHERE address = :address", r)
 
 
 def last_event(con, animal_id: int, kind: str) -> int | None:

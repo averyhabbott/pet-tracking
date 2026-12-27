@@ -63,6 +63,10 @@ a { color: var(--accent); }
 .env dd span { display: block; color: var(--soft); font-size: .9rem; }
 .env dd.old b { color: var(--soft); }
 .problem { color: var(--hungry); }
+.now .env + .env { margin-top: 14px; }
+.add { margin: 16px 0 0; }
+.found { max-width: 620px; }
+.found b { font-size: 1.3rem; }
 .switch { padding: 2px 14px; border: 1px solid var(--line); border-radius: 99px; color: var(--soft); }
 .switch.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 

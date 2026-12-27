@@ -13,5 +13,6 @@
 {% endfor %}
 </dl>
 {% if s.stale %}<p class="problem">{% if s.read_at %}No reading since {{ fmt(s.read_at) }}{% else %}No reading yet{% endif %}</p>{% endif %}
+{% if s.low_battery %}<p class="problem">Battery low ({{ s.battery }}%)</p>{% endif %}
 </section>
 {% endfor %}

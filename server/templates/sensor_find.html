@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Add a sensor{% endblock %}
+{% block head %}<meta http-equiv="refresh" content="10">{% endblock %}
+{% block body %}
+<header class="title"><h1>Add a sensor{% if animal %} to {{ animal.name }}{% endif %}</h1></header>
+{% if found %}
+<p>Pick the one whose numbers match the sensor's screen. If two are close, breathe on the sensor and watch for the humidity to jump. This page updates every 10 seconds.</p>
+<ul class="list found">
+{% for h in found %}
+<li><span><b>{{ '%.1f'|format(h.temp_f) }}°F &middot; {{ '%.0f'|format(h.humidity) }}%</b><br>
+<span class="soft">{{ h.name or h.address }} &middot; {% if now - h.read_at < 60 %}just now{% else %}{{ (now - h.read_at) // 60 }} min ago{% endif %}</span></span>
+<a class="button" href="{{ url_for('add_sensor', address=h.address, animal=animal.id if animal else none) }}" aria-label="Add {{ h.name or h.address }}">Add</a></li>
+{% endfor %}
+</ul>
+{% elif listening %}<p>Every sensor the Pi can hear is already added. A new one shows up here within a minute of getting its battery.</p>
+{% endif %}
+{% if not listening %}<p class="notice warn">The Pi isn't hearing any sensors right now. If it just started, give it a minute.</p>{% endif %}
+{% if added %}<p class="soft">{{ added }} nearby already added. <a href="{{ url_for('sensor_settings') }}">Change those</a></p>{% endif %}
+{% endblock %}

@@ -2,8 +2,8 @@
 {% block title %}Environment{% endblock %}
 {% block head %}<meta http-equiv="refresh" content="60">{% endblock %}
 {% block body %}
-<header class="title"><h1>Environment</h1></header>
+<header class="title"><h1>Environment</h1><span class="links"><a class="button" href="{{ url_for('find_sensor') }}">Add a sensor</a></span></header>
 {% if sensors %}<div class="envs">{% include "_environment.html" %}</div>
-{% else %}<p>No temperature sensors connected yet.</p>{% endif %}
+{% else %}<p>No temperature sensors added yet.</p>{% endif %}
 {% if outlets %}<h2>Outlets</h2>{% include "_outlets.html" %}{% endif %}
 {% endblock %}
