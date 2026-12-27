@@ -1,0 +1,14 @@
+# Vendor PDFs (copyrighted; links are in PLAN.md)
+CrowPanel docs/
+
+# Full flash dumps from the boards (may contain saved WiFi settings)
+firmware-backup/
+
+# PlatformIO
+.pio/
+.vscode/
+
+# Local secrets
+secrets.h
+secrets.ini
+.env

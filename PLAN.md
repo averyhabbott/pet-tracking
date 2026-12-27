@@ -1,6 +1,6 @@
 # Pet Feeding Display — Plan
 
-_Last updated: 2026-12-10_
+_Last updated: 2026-12-26_
 
 ## Goal
 A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on the tag logs a feeding. Feeding state is shared between both keepers, and SnekLog gets a copy of the history later.
@@ -44,14 +44,37 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
 ## Hardware
 | Item | Status | Notes |
 |---|---|---|
-| CrowPanel 2.13" e-paper (DIE01021S) | Ordered (1) | ESP32-S3, WiFi, Menu/Back/rotary, SH1.0 battery socket |
-| CrowPanel 4.2" e-paper | Ordered (1) | Same family, larger screen |
+| CrowPanel 2.13" e-paper (DIE01021S) | Have (1) | ESP32-S3, WiFi, Menu/Back/rotary, SH1.0 battery socket |
+| CrowPanel 4.2" e-paper | Have (1) | Same family, larger screen |
 | CrowPanel 2.9" | Discontinued | Not using |
 | Pi 4 | Have | Raspberry Pi OS 64-bit desktop |
 | Pi 7" touchscreen | Later | For the dashboard |
 | TinyCircuits 1500 mAh LiPo (ASR00073) | Optional, later | Native JST-SH plug. **Polarity likely reversed vs CrowPanel. Verify with a multimeter before first connect.** |
 
 **Power:** USB is the default. The battery is a nice-to-have and isn't needed for development.
+
+### Board pins
+From the Elecrow schematics. Button pins (both boards) and 4.2" display pins also match Elecrow's example code. Both boards are ESP32-S3 with 8 MB flash and 8 MB PSRAM.
+
+| Function | 2.13" | 4.2" |
+|---|---|---|
+| USB serial chip | CH340K (USB ID 1A86:7522) | CH340C (USB ID 1A86:7523) |
+| Display SCK / MOSI | 12 / 11 | 12 / 11 |
+| Display CS / DC | 14 / 13 | 45 / 46 |
+| Display RES / BUSY | 10 / 9 | 47 / 48 |
+| Display power enable (HIGH = on) | 7 | 7 |
+| Menu / Exit buttons | 2 / 1 | 2 / 1 |
+| Rotary up / down / press | 6 / 4 / 5 | 6 / 4 / 5 |
+
+### Display bring-up (tested 2026-12-26)
+Text and all five button inputs work on both boards with `display-test/`. Full refresh takes about 0.7 s on the 2.13" and 1.2 s on the 4.2".
+- **2.13" usable area:** 250 x 122 in landscape. Controller memory is 128 rows; the bottom 6 are hidden, so layouts must stay in the top 122.
+- **2.13" mirroring:** panel setting register 0x00 needs 0xF3, not Elecrow's 0xF7, or our image comes out mirrored.
+
+### Vendor sources
+Schematics, manuals and example code. Vendor PDFs are kept locally in `CrowPanel docs/`, which is git-ignored.
+- 2.13": https://github.com/Elecrow-RD/CrowPanel-ESP32-2.13-E-paper-HMI-Display-with-122-250
+- 4.2": https://github.com/Elecrow-RD/CrowPanel-ESP32-4.2-E-paper-HMI-Display-with-400-300
 
 ## Battery notes (for later)
 - The board's charger is a 4054-type that charges to 4.2 V. Charge current is estimated at 333–500 mA (unconfirmed).
@@ -62,7 +85,7 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
 ## Prep while boards ship
 - [ ] Flash the Pi 4 with Raspberry Pi OS 64-bit (desktop). Enable SSH, set a DHCP reservation and a hostname.
 - [x] 2.4 GHz WiFi available
-- [ ] Install Arduino IDE or PlatformIO with the ESP32 board package. Install the CH340 driver if needed. Use a USB-C data cable.
+- [x] Toolchain: PlatformIO in VS Code (chosen over Arduino IDE). Core 6.2.0 installed, CH340 driver working. The ESP32 platform downloads with the first build.
 - [ ] Multimeter for the battery polarity check
 
 ## Build order
@@ -75,6 +98,9 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
 7. SnekLog sync.
 
 ## Open items
-- Which display driver chip the 2.13" has: SSD1680Z or JD79661 (varies by batch).
+- Which display driver each board has. Elecrow ships two incompatible command sets per size, so the firmware must support whichever we have, and future batches may differ.
+  - 2.13": SSD1680Z or JD79661 (Elecrow's `arduino-v1.2` code uses a different command set from its original SSD1680 code). Ours is the v1.2 (non-SSD1680) type, so most likely JD79661: BUSY idles high and it refreshes with that command set.
+  - 4.2": SSD1683, or a different driver on boards with a green round sticker on the back. Ours is the green-sticker type: its factory firmware exactly matches Elecrow's image for that variant. Use the `arduino_A_green_circular_sticker_on_the_back` example code.
+  - Firmware can tell the two types apart at startup: after a reset, BUSY idles high on ours; SSD16xx should idle low. `display-test/` does this check and has a working full refresh for both boards.
 - Whether the board can read its battery voltage.
 - SnekLog API access.
