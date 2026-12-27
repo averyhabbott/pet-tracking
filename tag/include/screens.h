@@ -14,8 +14,9 @@ struct AnimalView {
 };
 
 // Each labels the buttons that do something, beside the buttons themselves, and draws only when the content differs from what is already on the panel.
-void showAnimal(const AnimalView &v);
+// `quick` skips the flash when only the badge has changed since the last drawing.
+void showAnimal(const AnimalView &v, bool quick = false);
 void showMessage(const char *title, const char *line1, const char *line2, const char *line3 = "");
-// Moving through a menu that is already on screen uses the quick refresh. `note` may be nullptr.
-void showMenu(const char *const *items, size_t count, size_t selected, const char *note);
+// Moving through a menu that is already on screen uses the quick refresh.
+void showMenu(const char *const *items, size_t count, size_t selected);
 void showInfo(const char *const *lines, size_t count);

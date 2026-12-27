@@ -16,16 +16,21 @@
 #include <esp_sleep.h>
 #include <sys/time.h>
 
+#include <atomic>
+
 #include "board.h"
 #include "epd.h"
 #include "screens.h"
 #include "secrets.h"
 
-constexpr char FIRMWARE[] = "1.1.0";
+constexpr char FIRMWARE[] = "1.2.0";
 constexpr uint16_t SERVER_PORT = 8080;
 constexpr time_t CLOCK_VALID = 1767225600;  // 2026-01-01; anything earlier means "not set"
 constexpr uint32_t LONG_PRESS_MS = 2000;
 constexpr uint32_t MENU_TIMEOUT_MS = 30000;
+constexpr uint32_t AWAKE_MS = 2000;           // stay up this long after the last activity
+constexpr uint32_t STUCK_BUTTON_MS = 10000;   // sleep anyway if a button stays down
+constexpr int REPEAT_SECONDS = 60;            // the same button again this soon is not a new event
 constexpr int BUTTONS[] = {PIN_FED, PIN_REFUSED, PIN_UP, PIN_DOWN, PIN_SELECT};
 // Outages are usually short, so retry each minute at first, then every 15 minutes.
 constexpr uint32_t QUICK_RETRIES = 5, QUICK_RETRY_SECONDS = 60, RETRY_SECONDS = 15 * 60;
@@ -42,6 +47,9 @@ struct State {
   int32_t flipMinutes;
   int64_t lastFed;
   int64_t lastRefused;
+  bool canRevert;  // the two below are from before the last press, for showing an undo at once
+  int64_t previousFed;
+  int64_t previousRefused;
   char name[84];
   char tz[64];
 };
@@ -51,7 +59,7 @@ struct Event {
   int32_t animalId;
   int64_t at;  // 0 = unknown; below CLOCK_VALID = seconds on the unset clock
 };
-constexpr uint32_t STATE_VERSION = 1;
+constexpr uint32_t STATE_VERSION = 2;
 
 State state;
 Event queue[MAX_QUEUE];
@@ -63,6 +71,9 @@ RTC_DATA_ATTR bool online = false;  // did the last sync work?
 RTC_DATA_ATTR uint32_t failures = 0;  // failed syncs in a row
 RTC_DATA_ATTR int64_t lastSync = 0;   // when the last good sync finished
 RTC_DATA_ATTR int32_t signalDbm = 0;  // WiFi signal at the last connection
+
+bool syncing = false;    // a sync is running in the background
+bool announced = false;  // show on screen that it is running (someone pressed a button)
 
 time_t now() { return time(nullptr); }
 // WiFi.macAddress() reads as zeros until WiFi has started.
@@ -121,15 +132,25 @@ bool hungry() { return !state.lastFed || (clockSet() && now() >= dueTime()); }
 
 void applyLocally(const Event &e) {
   if (!state.assigned || e.animalId != state.animalId) return;
+  if (!strcmp(e.type, "undo")) {
+    if (!state.canRevert) return;  // only the server knows what to go back to
+    state.lastFed = state.previousFed;
+    state.lastRefused = state.previousRefused;
+    state.canRevert = false;
+    return;
+  }
+  state.canRevert = true;
+  state.previousFed = state.lastFed;
+  state.previousRefused = state.lastRefused;
   if (!strcmp(e.type, "fed")) {
     state.lastFed = e.at ? e.at : now();
     state.lastRefused = 0;
   } else if (!strcmp(e.type, "refused")) {
     state.lastRefused = e.at ? e.at : now();
-  }  // "undo" needs the history, so it shows once the server has replied
+  }
 }
 
-void render() {
+void render(bool quick = false) {
   if (state.synced && !state.assigned) {
     showMessage("New tag", macAddress().c_str(), "Assign it on the web page,", "then press the top button.");
     return;
@@ -147,8 +168,9 @@ void render() {
   v.due = clockSet() && state.lastFed && state.intervalDays > 1 ? dueTime() : 0;
   v.timeKnown = clockSet();
   v.canRefuse = state.twoButtons;
-  v.badge = online ? nullptr : queued ? "NOT SENT" : "OFFLINE";
-  showAnimal(v);
+  if (syncing && announced) v.badge = queued ? "SENDING" : "CHECKING IN";
+  else v.badge = online ? nullptr : queued ? "NOT SENT" : "OFFLINE";
+  showAnimal(v, quick);
 }
 
 // --- Server ----------------------------------------------------------------
@@ -240,6 +262,8 @@ void applyReply(JsonDocument &reply) {
   saveQueue();
 
   nextWake = reply["next_wake"].as<int64_t>();
+  static State before;
+  before = state;
   memset(&state, 0, sizeof state);
   state.version = STATE_VERSION;
   state.synced = true;
@@ -255,6 +279,12 @@ void applyReply(JsonDocument &reply) {
     state.twoButtons = a["two_buttons"];
     state.lastFed = a["last_fed"] | (int64_t)0;
     state.lastRefused = a["last_refused"] | (int64_t)0;
+    if (before.canRevert && before.animalId == state.animalId && before.lastFed == state.lastFed &&
+        before.lastRefused == state.lastRefused) {
+      state.canRevert = true;
+      state.previousFed = before.previousFed;
+      state.previousRefused = before.previousRefused;
+    }
     strlcpy(state.name, a["display_name"] | "?", sizeof state.name);
     const char *status = a["status"] | "?";
     if (strcmp(status, hungry() ? "HUNGRY" : "FED")) Serial.printf("WARNING: server says %s\n", status);
@@ -263,8 +293,8 @@ void applyReply(JsonDocument &reply) {
   saveState();
 }
 
-bool exchange(bool sendEvents) {
-  JsonDocument doc, reply;
+String requestBody(bool sendEvents) {
+  JsonDocument doc;
   String mac = macAddress();
   mac.toLowerCase();
   doc["mac"] = mac;
@@ -283,19 +313,63 @@ bool exchange(bool sendEvents) {
   }
   String body;
   serializeJson(doc, body);
-  if (!post(body, reply)) return false;
-  applyReply(reply);
-  return true;
+  return body;
 }
 
-void sync() {
-  online = connectWifi();
+// WiFi and the Pi can take many seconds, so that part runs as a separate task and the
+// buttons keep working. The task only touches this struct; the main code builds the
+// request and applies the reply, so nothing else is shared between the two.
+struct Job {
+  String body;
+  JsonDocument reply;
+  bool ok;
+  bool sentEvents;
+  std::atomic<bool> done;
+} job;
+bool syncAgain = false;  // something was pressed after the running sync started
+
+void startJob() {
   // With an unset clock, get the time first so queued presses are sent with real times.
-  if (online && queued && !clockSet()) online = exchange(false);
-  if (online) online = exchange(true);
+  job.sentEvents = clockSet() || !queued;
+  job.body = requestBody(job.sentEvents);
+  job.reply.clear();
+  job.ok = false;
+  job.done = false;
+  const auto run = [](void *) {
+    job.ok = connectWifi() && post(job.body, job.reply);
+    job.done = true;
+    vTaskDelete(nullptr);
+  };
+  if (xTaskCreate(run, "sync", 12288, nullptr, 1, nullptr) != pdPASS) job.done = true;
+}
+
+void startSync(bool announce) {
+  announced = announced || announce;
+  if (syncing) {
+    syncAgain = true;
+    return;
+  }
+  syncing = true;
+  startJob();
+}
+
+// Call often. Returns true when a sync has just finished.
+bool finishSync() {
+  if (!syncing || !job.done) return false;
+  if (job.ok) {
+    applyReply(job.reply);
+    if (syncAgain || !job.sentEvents) {
+      syncAgain = false;
+      startJob();
+      return false;
+    }
+  }
+  online = job.ok;
   failures = online ? 0 : failures + 1;
   if (online) lastSync = now();
+  syncing = syncAgain = announced = false;
   Serial.printf("sync: %s, %u waiting\n", online ? "ok" : "FAILED", (unsigned)queued);
+  return true;
 }
 
 // --- Buttons ---------------------------------------------------------------
@@ -326,13 +400,13 @@ void record(const char *type) {
   Serial.printf("button: %s\n", type);
 }
 
-// --- Menu ------------------------------------------------------------------
-// Presses are counted by interrupt so turns made while the screen redraws aren't lost.
+// Presses are counted by interrupt so none are lost while the screen redraws.
 struct Counter {
   int pin;
   volatile uint32_t presses, lastChange;
 };
-Counter counters[] = {{PIN_UP, 0, 0}, {PIN_DOWN, 0, 0}, {PIN_SELECT, 0, 0}, {PIN_REFUSED, 0, 0}};
+enum { FED, REFUSED, UP, DOWN, SELECT, BUTTON_COUNT };
+Counter counters[BUTTON_COUNT] = {{PIN_FED}, {PIN_REFUSED}, {PIN_UP}, {PIN_DOWN}, {PIN_SELECT}};
 
 void IRAM_ATTR onChange(void *arg) {
   Counter *c = static_cast<Counter *>(arg);
@@ -341,23 +415,29 @@ void IRAM_ATTR onChange(void *arg) {
   c->lastChange = t;
 }
 
-uint32_t take(Counter &c) {
+uint32_t take(int button) {
   noInterrupts();
-  const uint32_t n = c.presses;
-  c.presses = 0;
+  const uint32_t n = counters[button].presses;
+  counters[button].presses = 0;
   interrupts();
   return n;
 }
 
+bool anyDown() {
+  for (int pin : BUTTONS) {
+    if (isDown(pin)) return true;
+  }
+  return false;
+}
+
 void waitForRelease() {
   const uint32_t start = millis();
-  for (uint32_t quiet = start; millis() - quiet < 50 && millis() - start < 10000; delay(5)) {
-    for (int pin : BUTTONS) {
-      if (isDown(pin)) quiet = millis();
-    }
+  for (uint32_t quiet = start; millis() - quiet < 50 && millis() - start < STUCK_BUTTON_MS; delay(5)) {
+    if (anyDown()) quiet = millis();
   }
 }
 
+// --- Menu ------------------------------------------------------------------
 void showTagInfo() {
   char wifi[40], sent[40], checkIn[40] = "Not checked in yet";
   if (lastSync) {
@@ -380,17 +460,13 @@ void openMenu() {
   const size_t count = state.assigned ? 3 : 2;  // nothing to undo without an animal
   size_t selected = 0;
   bool info = false;
-  for (Counter &c : counters) {
-    c.presses = 0;
-    c.lastChange = millis();
-    attachInterruptArg(c.pin, onChange, &c, CHANGE);
-  }
+  for (int b = 0; b < BUTTON_COUNT; b++) take(b);
   Serial.println("menu: open");
-  showMenu(ALL, count, selected, nullptr);
+  showMenu(ALL, count, selected);
   int action = -1;
   for (uint32_t last = millis(); action < 0 && millis() - last < MENU_TIMEOUT_MS; delay(10)) {
-    const int move = (int)take(counters[1]) - (int)take(counters[0]);
-    const bool select = take(counters[2]), back = take(counters[3]);
+    const int move = (int)take(DOWN) - (int)take(UP);
+    const bool select = take(SELECT), back = take(REFUSED);
     if (!move && !select && !back) continue;
     if (info) {
       if (!back && !select) continue;
@@ -403,51 +479,63 @@ void openMenu() {
       else if (select) action = selected;
     }
     if (info) showTagInfo();
-    else showMenu(ALL, count, selected, action == 0 ? "Checking in..." : action == 2 ? "Undoing..." : nullptr);
+    else if (action < 0) showMenu(ALL, count, selected);
     last = millis();
   }
-  for (Counter &c : counters) detachInterrupt(c.pin);
   Serial.printf("menu: closed, action %d\n", action);
   // Without this, the press that closed the menu could count as a refusal.
   waitForRelease();
   if (action == 2) record("undo");
-  if (action >= 0) sync();
+  if (action >= 0) startSync(true);
   render();
-  waitForRelease();
+  for (int b = 0; b < BUTTON_COUNT; b++) take(b);
 }
 
-// Handles one press, saving it before anything slow happens.
-void handlePress(int pin, uint32_t pressedAt) {
-  if (pin == PIN_UP || pin == PIN_DOWN || pin == PIN_SELECT) return openMenu();
-  if (state.assigned && pin == PIN_FED) {
-    while (isDown(pin) && millis() - pressedAt < LONG_PRESS_MS) delay(5);
-    const bool undo = isDown(pin);
-    if (undo) blink(3);
-    record(undo ? "undo" : "fed");
-    if (!undo) render();
-  } else if (state.assigned && pin == PIN_REFUSED) {
-    if (!state.twoButtons) return;
-    record("refused");
-    blink(1);
+// Pressing again because nothing seemed to happen shouldn't log a second feeding.
+bool isRepeat(const char *type, int64_t last) {
+  if (queued && !strcmp(queue[queued - 1].type, "undo")) return false;
+  const int64_t age = now() - last;
+  if (!last || age < -5 || age >= REPEAT_SECONDS) return false;
+  Serial.printf("button: %s again, ignored\n", type);
+  return true;
+}
+
+// Handles waiting presses, saving each before anything slow happens. Returns true if there were any.
+bool handleButtons() {
+  if (take(FED)) {
+    const uint32_t pressedAt = counters[FED].lastChange;
+    while (isDown(PIN_FED) && millis() - pressedAt < LONG_PRESS_MS) delay(5);
+    const bool undo = isDown(PIN_FED);
+    if (state.assigned && undo) {
+      blink(3);
+      record("undo");
+    } else if (state.assigned && !isRepeat("fed", state.lastFed)) {
+      record("fed");
+    } else if (state.assigned) {
+      return true;
+    }
+    startSync(true);
     render();
+    return true;
   }
-  sync();
-  render();
-}
-
-int pressedPin(uint64_t wakePins = 0) {
-  for (int pin : BUTTONS) {
-    if ((wakePins >> pin & 1) || isDown(pin)) return pin;
+  if (take(REFUSED)) {
+    if (state.assigned && (!state.twoButtons || isRepeat("refused", state.lastRefused))) return true;
+    if (state.assigned) record("refused");
+    startSync(true);
+    render();
+    return true;
   }
-  return -1;
+  if (take(UP) + take(DOWN) + take(SELECT)) {
+    openMenu();
+    return true;
+  }
+  return false;
 }
 
 void sleepNow() {
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
-  // A held button would wake the tag again at once. Leave out any that stay stuck.
-  const uint32_t start = millis();
-  while (pressedPin() >= 0 && millis() - start < 10000) delay(10);
+  // A held button would wake the tag again at once, so leave out any that are stuck.
   uint64_t mask = 0;
   for (int pin : BUTTONS) {
     if (!isDown(pin)) mask |= 1ULL << pin;
@@ -472,19 +560,19 @@ void preview() {
   tzset();
   const time_t fed = 1798336140, refused = fed + 4 * 86400 + 18060;  // widest-looking dates
   showAnimal({"Noodle", false, fed, 0, fed + 7 * 86400, true, true, nullptr});
-  showAnimal({"Noodle", true, fed, refused, 0, true, true, nullptr});
+  showAnimal({"Noodle", true, fed, refused, 0, true, true, "CHECKING IN"});
   showAnimal({"Sir Reginald Fluffington the Third, Esq.", true, fed, refused, 0, true, true, "NOT SENT"});
   showAnimal({"Gecko", false, fed, 0, 0, true, false, "OFFLINE"});
   showAnimal({"Gecko", true, 0, 0, 0, true, false, nullptr});
   showMessage("New tag", "AA:BB:CC:DD:EE:FF", "Assign it on the web page,", "then press the top button.");
   showMessage("Can't connect", "Check the WiFi and the Pi.", "Trying again soon.");
   static const char *const items[] = {"Check in now", "Tag info", "Undo last entry"};
-  showMenu(items, 3, 0, nullptr);
-  showMenu(items, 3, 1, nullptr);
+  showMenu(items, 3, 0);
+  showMenu(items, 3, 1);
   lastSync = refused;
   signalDbm = -48;
   showTagInfo();
-  showMenu(items, 3, 2, "Undoing...");
+  showMenu(items, 3, 2);
   showAnimal({"Noodle", false, fed, 0, fed + 7 * 86400, true, true, nullptr});
   // The board's own pull-ups should beat the chip's weak pull-down on every button.
   for (int pin : BUTTONS) {
@@ -502,6 +590,10 @@ void setup() {
   for (int pin : BUTTONS) {
     rtc_gpio_deinit((gpio_num_t)pin);
     pinMode(pin, INPUT);  // the board has pull-up resistors
+  }
+  for (Counter &c : counters) {
+    c.presses = wakePins >> c.pin & 1;
+    attachInterruptArg(c.pin, onChange, &c, CHANGE);
   }
   pinMode(PIN_LED, OUTPUT);
   digitalWrite(PIN_LED, HIGH);
@@ -521,20 +613,17 @@ void setup() {
       if (queue[i].at < CLOCK_VALID) queue[i].at = 0;
     }
   }
-  const int pin = cold ? -1 : pressedPin(wakePins);
-  if (pin >= 0) {
-    handlePress(pin, 0);
-  } else {
-    sync();
-    render();
-  }
-  // Stay up briefly for a quick second press, such as an undo.
-  for (uint32_t start = millis(); millis() - start < 2000; delay(10)) {
-    const int again = pressedPin();
-    if (again < 0) continue;
-    handlePress(again, millis());
-    while (isDown(again) && millis() - start < 30000) delay(10);
-    start = millis();
+  if (!wakePins) startSync(false);
+  uint32_t active = millis();
+  while (true) {
+    if (handleButtons()) active = millis();
+    if (finishSync()) {
+      render(true);
+      active = millis();
+    }
+    const uint32_t idle = millis() - active;
+    if (!syncing && idle > (anyDown() ? STUCK_BUTTON_MS : AWAKE_MS)) break;
+    delay(10);
   }
   sleepNow();
 }

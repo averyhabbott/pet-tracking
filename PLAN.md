@@ -60,6 +60,8 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
   - 5:00 AM on the due date
   - a regular check-in (time sync, config changes and feedings logged elsewhere). Every 15 minutes while on USB power, set on the Settings page; lengthen it if tags move to battery.
 - Button presses made while offline are queued and sent when the tag reconnects. The tag shows NOT SENT and retries every minute for 5 minutes, then every 15 minutes.
+- WiFi work runs in the background, so buttons respond while a tag is sending. The tag shows SENDING or CHECKING IN until the Pi answers.
+- The same button pressed again within 60 s is ignored, so impatient presses don't log extra feedings. An undo shows on the tag at once, even offline.
 - A feeding logged on the web page or another tag doesn't show on a sleeping tag until its next check-in.
 
 ## Hardware

@@ -127,7 +127,14 @@ void present(bool fast = false) {
 }
 }  // namespace
 
-void showAnimal(const AnimalView &v) {
+void showAnimal(const AnimalView &v, bool quick) {
+  // Anything besides the badge gets a full refresh, which looks crisper.
+  static AnimalView last{};
+  static String lastName;
+  quick = quick && !menuOpen && lastName == v.name && last.hungry == v.hungry && last.lastFed == v.lastFed &&
+          last.lastRefused == v.lastRefused && last.due == v.due && last.canRefuse == v.canRefuse;
+  last = v;
+  lastName = v.name;
   constexpr int NAME_Y = SMALL ? 18 : 60, BAND_Y = SMALL ? 24 : 92, BAND_H = SMALL ? 41 : 80;
   constexpr int STATUS_Y = SMALL ? 60 : 158, LINE1_Y = SMALL ? 81 : 204, LINE2_Y = SMALL ? 98 : 238;
   constexpr int BAND_W = SCREEN_W - WHEEL_W - 4;
@@ -164,7 +171,7 @@ void showAnimal(const AnimalView &v) {
 
   if (v.timeKnown && v.hungry && v.lastRefused) detail("Refused ", v.lastRefused, LINE2_Y);
   if (v.timeKnown && !v.hungry && v.due) text("Due " + day(v.due, true), MARGIN, LINE2_Y, f);
-  present();
+  present(quick);
 }
 
 void showMessage(const char *title, const char *line1, const char *line2, const char *line3) {
@@ -183,7 +190,7 @@ void showMessage(const char *title, const char *line1, const char *line2, const 
   present();
 }
 
-void showMenu(const char *const *items, size_t count, size_t selected, const char *note) {
+void showMenu(const char *const *items, size_t count, size_t selected) {
   constexpr int ROW = SMALL ? 27 : 56, TOP = SMALL ? 8 : 24, W = SCREEN_W - WHEEL_W - 8;
   const GFXfont *f = SMALL ? &FreeSansBold9pt7b : &FreeSansBold12pt7b;
   begin();
@@ -194,7 +201,6 @@ void showMenu(const char *const *items, size_t count, size_t selected, const cha
     if (i == selected) canvas.fillRoundRect(2, y, W, ROW - 3, 4, BLACK);
     text(items[i], MARGIN + 2, y + ROW / 2 + (SMALL ? 5 : 7), f, i == selected ? WHITE : BLACK);
   }
-  if (note) text(note, MARGIN, BOTTOM_BUTTON_Y + (SMALL ? 5 : 7), SMALL ? &FreeSans9pt7b : &FreeSans12pt7b);
   present(menuOpen);
   menuOpen = true;
 }
