@@ -109,14 +109,14 @@ Schematics, manuals and example code. Vendor PDFs are kept locally in `CrowPanel
 
 ## Prep while boards ship
 - [x] Flash the Pi 4 with Raspberry Pi OS 64-bit. Enable SSH and set a hostname.
-- [ ] Set a DHCP reservation for the Pi (not confirmed yet).
+- [x] DHCP reservation for the Pi (WiFi address; Ethernet would need its own).
 - [x] 2.4 GHz WiFi available
 - [x] Toolchain: PlatformIO in VS Code (chosen over Arduino IDE). Core 6.2.0 installed, CH340 driver working. The ESP32 platform downloads with the first build.
 - [ ] Multimeter for the battery polarity check
 
 ## Build order
 1. Pi server: database, tag API, dashboard and settings web page. Done: installed and running on the Pi (2026-12-26).
-2. Tag firmware: display driver, buttons, WiFi, sleep/wake. Written and flashed to both boards (2026-12-26); check-ins work. Still to check: button presses, offline queue and the 5:00 AM wake.
+2. Tag firmware: display driver, buttons, WiFi, sleep/wake. Written and flashed to both boards (2026-12-26); firmware 1.3.1 is on both. Real presses of FED, REFUSED and undo work on earlier builds (the last undo test was on 1.3.0). Tests put off for now: a press while the Pi is offline, the 5:00 AM change to HUNGRY, undo on 1.3.1, and the server starting after a Pi reboot.
 3. Bring up the first tags on USB.
 4. Battery validation: polarity, sleep current, low-battery cutoff.
 5. Order the remaining tags. Buy them all in one batch to avoid hardware variation.
@@ -124,7 +124,9 @@ Schematics, manuals and example code. Vendor PDFs are kept locally in `CrowPanel
 7. SnekLog sync.
 
 ## Open items
-- Tags sometimes can't reach the Pi for a short spell after joining WiFi (both tags at once, cause unknown; Pi WiFi power saving ruled out). The tags retry, so this only delays an update.
+- Tags sometimes can't reach the Pi for a short spell after joining WiFi (both tags at once, cause unknown; Pi WiFi power saving ruled out). The tags retry and buttons keep working, so this only delays an update.
+  - Untested idea: the mesh drops the tag's broadcast (ARP) request for the Pi. That would fit tags often getting through right after the mDNS lookup. A ping from a PC wouldn't show it, because the PC already has the Pi's address cached.
+  - Next step: compare a spell of failures with the Pi on Ethernet.
 - Which display driver each board has. Elecrow ships two incompatible command sets per size, so the firmware must support whichever we have, and future batches may differ.
   - 2.13": SSD1680Z or JD79661 (Elecrow's `arduino-v1.2` code uses a different command set from its original SSD1680 code). Ours is the v1.2 (non-SSD1680) type, so most likely JD79661: BUSY idles high and it refreshes with that command set.
   - 4.2": SSD1683, or a different driver on boards with a green round sticker on the back. Ours is the green-sticker type: its factory firmware exactly matches Elecrow's image for that variant. Use the `arduino_A_green_circular_sticker_on_the_back` example code.
