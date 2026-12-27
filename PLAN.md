@@ -96,13 +96,14 @@ Schematics, manuals and example code. Vendor PDFs are kept locally in `CrowPanel
 - The power LED may drain the battery. Check whether it stays lit when running on battery alone.
 
 ## Prep while boards ship
-- [ ] Flash the Pi 4 with Raspberry Pi OS 64-bit (desktop). Enable SSH, set a DHCP reservation and a hostname.
+- [x] Flash the Pi 4 with Raspberry Pi OS 64-bit. Enable SSH and set a hostname.
+- [ ] Set a DHCP reservation for the Pi (not confirmed yet).
 - [x] 2.4 GHz WiFi available
 - [x] Toolchain: PlatformIO in VS Code (chosen over Arduino IDE). Core 6.2.0 installed, CH340 driver working. The ESP32 platform downloads with the first build.
 - [ ] Multimeter for the battery polarity check
 
 ## Build order
-1. Pi server: database, tag API, dashboard and settings web page. Written and unit-tested; still to install and check on the Pi.
+1. Pi server: database, tag API, dashboard and settings web page. Done: installed and running on the Pi (2026-12-26).
 2. Tag firmware: display driver (checked against Elecrow's example code), buttons, WiFi, sleep/wake.
 3. Bring up the first tags on USB.
 4. Battery validation: polarity, sleep current, low-battery cutoff.
