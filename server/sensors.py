@@ -19,7 +19,7 @@ import db
 import govee
 import readings as history
 
-SAVE_EVERY = 5
+LIVE_EVERY = 5  # while someone is adding a sensor; otherwise once a minute, which is easier on the memory card
 FORGET_AFTER = 24 * 60 * 60  # sensors nobody added
 SILENCE = 120  # no broadcast from anything for this long means the radio stopped listening
 
@@ -90,8 +90,9 @@ def reports(packet: bytes):
 def listen(database: str) -> None:
     sock = start()
     print("Listening for sensors (passive, nothing is sent).", flush=True)
-    names, latest = {}, {}
-    last_any = last_save = time.monotonic()
+    names, latest, unsaved = {}, {}, []
+    last_any = last_live = time.monotonic()
+    minute, pruned = int(time.time()) // 60, None
     try:
         while True:
             try:
@@ -107,11 +108,17 @@ def listen(database: str) -> None:
                 if reading:
                     names.setdefault(address, "")
                     latest[address] = dict(reading, address=address, rssi=rssi, at=int(time.time()))
+                    unsaved.append(latest[address])
             if now - last_any > SILENCE:
                 raise RuntimeError("Heard nothing for two minutes. Restarting.")
-            if latest and now - last_save >= SAVE_EVERY:
-                save(database, [dict(r, name=names[a]) for a, r in latest.items()])
-                latest, last_save = {}, now
+            new_minute = int(time.time()) // 60 != minute
+            if new_minute or now - last_live >= LIVE_EVERY and db.adding(database):
+                save_latest(database, [dict(r, name=names[a]) for a, r in latest.items()])
+                latest, last_live = {}, now
+            if new_minute:
+                minute = int(time.time()) // 60
+                save_history(database, unsaved, prune=pruned != minute // 1440)
+                unsaved, pruned = [], minute // 1440
     finally:
         try:
             stop(sock)
@@ -120,16 +127,29 @@ def listen(database: str) -> None:
         sock.close()
 
 
-def save(database: str, readings: list[dict]) -> None:
-    with closing(db.connect(database)) as con, closing(history.connect(database)) as past:
+def save_latest(database: str, readings: list[dict]) -> None:
+    if not readings:
+        return
+    with closing(db.connect(database)) as con:
         for r in readings:
             db.hear(con, r)
-            sensor = con.execute("SELECT animal_id FROM sensors WHERE address = ?", (r["address"],)).fetchone()
-            if sensor:
-                history.save(past, r["address"], sensor["animal_id"], r["at"], r["temp_f"], r["humidity"])
-        past.commit()
         con.execute("DELETE FROM heard WHERE read_at < ?", (int(time.time()) - FORGET_AFTER,))
         con.commit()
+
+
+def save_history(database: str, readings: list[dict], prune: bool) -> None:
+    """Add the last minute's readings from sensors that belong to someone, all in one write."""
+    with closing(db.connect(database)) as con:
+        animals = dict(con.execute("SELECT address, animal_id FROM sensors WHERE address IS NOT NULL").fetchall())
+    readings = [r for r in readings if r["address"] in animals]
+    if not readings and not prune:
+        return
+    with closing(history.connect(database)) as past:
+        for r in readings:
+            history.save(past, r["address"], animals[r["address"]], r["at"], r["temp_f"], r["humidity"])
+        if prune:
+            history.prune(past, int(time.time()))
+        past.commit()
 
 
 if __name__ == "__main__":

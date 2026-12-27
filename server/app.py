@@ -277,13 +277,6 @@ def create_app(database: str) -> Flask:
     app.config.update(DATABASE=database, SECRET_KEY=os.urandom(32), MAX_CONTENT_LENGTH=256 * 1024)
     db.init(database)
     photos = backup.photo_dir(os.path.abspath(database))
-    # go2rtc's own page plays the video, so by default it's looked for on this same machine.
-    video_url = os.environ.get("PET_VIDEO_URL")
-
-    @app.context_processor
-    def video():
-        host = urlsplit(f"//{request.host}").hostname or ""
-        return {"video_url": video_url or f"http://{f'[{host}]' if ':' in host else host}:1984"}
 
     @app.teardown_appcontext
     def close(_exc):
@@ -529,6 +522,7 @@ def create_app(database: str) -> Flask:
 
     @app.get("/sensors/add")
     def find_sensor():
+        db.adding(current_app.config["DATABASE"], now_open=True)
         now, animal_id = int(time.time()), request.args.get("animal", type=int)
         heard = get_db().execute("SELECT h.*, s.id AS added FROM heard h LEFT JOIN sensors s ON s.address = h.address "
                                  "WHERE h.read_at >= ? ORDER BY h.name, h.address", (now - NEARBY,)).fetchall()
@@ -565,10 +559,22 @@ def create_app(database: str) -> Flask:
         sensor = next((s for s in environment(now)[0] if s["id"] == sensor_id), None) or abort(404)
         period = request.args.get("period")
         if period not in readings.PERIODS:
-            period = "day"
+            period = readings.DEFAULT
+        start, end = now - readings.PERIODS[period][1], now
+        if "from" in request.args or "to" in request.args:
+            try:
+                first, last = (int(datetime.fromisoformat(request.args.get(k, "")).replace(tzinfo=tz).timestamp()) for k in ("from", "to"))
+            except (ValueError, OverflowError):
+                first = last = 0
+            first, last = max(first, now - readings.KEEP), min(last, now)
+            if first < last:
+                period, start, end = None, first, last
+            else:
+                flash("Pick a start that's before the end, within the last two years.")
         return render_template("sensor.html", s=sensor, period=period, periods=readings.PERIODS,
+                               window=[feeding.local(t, tz).strftime("%Y-%m-%dT%H:%M") for t in (start, end)],
                                fmt=lambda t: feeding.format_time(t, tz),
-                               **readings.charts(get_history(), sensor, period, now, tz))
+                               **readings.charts(get_history(), sensor, start, end, tz))
 
     @app.post("/sensors/<int:sensor_id>")
     def edit_sensor(sensor_id):
@@ -800,5 +806,6 @@ def create_app(database: str) -> Flask:
 
 if __name__ == "__main__":
     from waitress import serve
-    serve(create_app(os.environ.get("PET_DB", "pets.db")), host="0.0.0.0",
-          port=int(os.environ.get("PET_PORT", "8080")))
+    # nginx passes the network's requests on to this (nginx.conf).
+    serve(create_app(os.environ.get("PET_DB", "pets.db")), host="127.0.0.1",
+          port=int(os.environ.get("PET_PORT", "8081")))

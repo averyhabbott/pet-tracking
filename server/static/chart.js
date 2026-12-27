@@ -16,3 +16,13 @@ for (const plot of document.querySelectorAll('.plot[data-points]')) {
   plot.addEventListener('pointerdown', show);
   plot.addEventListener('pointerleave', () => { mark.hidden = true; });
 }
+
+// Keep a graph that runs up to now current, unless its dates are being changed or the numbers are open.
+const range = document.querySelector('form[data-refresh]');
+if (range) {
+  let changing = false;
+  range.addEventListener('input', () => { changing = true; });
+  setInterval(() => {
+    if (!changing && !document.hidden && !range.contains(document.activeElement) && !document.querySelector('details[open]')) location.reload();
+  }, 60000);
+}

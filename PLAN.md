@@ -14,13 +14,14 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
 - **No MQTT broker.** Plain HTTP is enough.
 
 ### Server (`server/`)
-- Flask + waitress on port 8080, run by systemd. The database is `/var/lib/pet-tracking/pets.db`, outside the repo.
+- nginx on port 80 is the only thing the network reaches (`server/nginx.conf`, Avery, 2026-12-27). It passes `/video/` to go2rtc (1984) and everything else to Flask + waitress (8081); both listen on the Pi only. All run by systemd. The database is `/var/lib/pet-tracking/pets.db`, outside the repo.
 - Install or update on the Pi: `bash server/install.sh` as the normal user.
 - Tests: `python server/tests/test_server.py`.
 - No login. Anyone on the home network can use it, so don't expose the port to the internet. Away from home, use Tailscale only.
 - Timezone, the HUNGRY time and the tag check-in interval are on the Settings page (defaults: America/Chicago, 5:00 AM, 15 minutes).
 
 **Tag firmware (`tag/`):** built per screen size from the same source. WiFi details and the Pi's hostname come from `.env` at build time (see `.env.example`).
+- **Offline since the server moved to port 80 (2026-12-27).** See DEBT.md.
 - Finds the Pi by hostname once, then remembers its IP and looks it up again only if that stops answering.
 - Joins the strongest access point, because the house has a mesh with one network name.
 - `preview_213` and `preview_42` builds print sample screens over USB for checking layouts.
@@ -118,16 +119,17 @@ Schematics, manuals and example code. Vendor PDFs are kept locally in `CrowPanel
 ## Build order
 1. Pi server: database, tag API, dashboard and settings web page. Done: installed and running on the Pi (2026-12-26).
 2. Tag firmware: display driver, buttons, WiFi, sleep/wake. Written and flashed to both boards (2026-12-26); firmware 1.3.1 is on both. Real presses of FED, REFUSED and undo work. Tests put off for now: a press while the Pi is offline, the 5:00 AM change to HUNGRY, and the server starting after a Pi reboot.
-3. Bring up the first tags on USB.
+3. Bring up the first tags on USB. Done (2026-12-26).
 4. Battery validation: polarity, sleep current, low-battery cutoff.
 5. Order the remaining tags. Buy them all in one batch to avoid hardware variation.
 6. Pi 7" touchscreen kiosk.
 
 Replacing SnekLog comes before the touchscreen, and doesn't wait for steps 4 and 5:
-1. Tailscale on the Pi (done 2026-12-26) and both phones.
-2. Nightly database backup to a private GitHub repo (`server/backup.py`, set up with `server/setup_backup.sh`). Runs at 3:30 AM, or at the next start if the Pi was off. The dashboard warns if none has worked for 2.5 days. Tested on the Pi, including a restore from GitHub. Paused since 2026-12-27 and the backup repo emptied, because the app only holds example data. Turn it back on after the SnekLog import: `sudo systemctl enable --now pet-tracking-backup.timer`. Don't back up example data.
-3. Add and remove feedings on the web page with a date and time. Built 2026-12-27 with the new dashboard.
-4. Anything else used in SnekLog (weights, sheds, notes and so on; list needed from Avery), and its history if it can be exported.
+1. Tailscale on the Pi: done (2026-12-26). Both phones: still to do; the Pi was the only device on it on 2026-12-27.
+2. Nightly database backup to a private GitHub repo (`server/backup.py`, set up with `server/setup_backup.sh`). Runs at 3:30 AM, or at the next start if the Pi was off. The dashboard warns if none has worked for 2.5 days. Tested on the Pi, including a restore from GitHub. Back on since 2026-12-27, after the SnekLog import.
+3. Add and remove feedings on the web page with a date and time. Done (2026-12-27).
+4. Everything else used in SnekLog. Done (2026-12-27): weights, sheds, cleanings and notes can be logged, and the animals' profiles and photos are imported.
+5. Import SnekLog's history: feedings, cleanings, sheds and weights. Done (2026-12-27), from the export in `sneklog-dump`: 22 feedings, 10 cleanings, 4 sheds and 7 weights. Anything logged in SnekLog after that export still has to be added by hand.
 
 ## Cameras, sensors and outlets
 Goal: show live camera video, temperature and humidity, and switched outlets on the dashboard. This is part of the reason for going fully local.
@@ -137,21 +139,23 @@ Goal: show live camera video, temperature and humidity, and switched outlets on 
 - `stream1` is 2304x1296 (1920x1080 on Jack's) and `stream2` is 640x360, both H.264 at 25 fps. Browsers play H.264, so the Pi shouldn't need to convert video.
 - TP-Link allows only two of SD recording, Tapo Care and third-party streaming at once. We use SD recording and no Tapo Care, so streaming fits.
 - go2rtc 1.11.0 is on the Pi as the relay to browsers (2026-12-27): service `pet-tracking-video`, settings and camera login in `/etc/go2rtc/go2rtc.yaml` (root only). Installed by hand, so `server/install.sh` doesn't cover it yet. It starts at boot.
-  - Test page with all three cameras: port 1984 on the Pi, open to the home network with no login, like the dashboard. Page files are in `/usr/local/share/pet-tracking-video`. go2rtc's settings pages stay off because they can expose the camera login.
+  - Browsers reach it through nginx at `/video/`, with no login, like the dashboard. Player files are in `/usr/local/share/pet-tracking-video`. go2rtc's settings pages stay off because they can expose the camera login.
   - Plays in Edge on a PC, muted from the start so it autoplays. Low and high quality both work.
   - All three low-quality streams plus one high-quality stream ran at a full 25 fps for 40 s, using about 6% of one CPU core.
-- Next: watch it on a phone, then away from home over Tailscale. Then build it into the dashboard, with cameras added and assigned to animals on the web page.
+- Built into the dashboard, with cameras assigned to animals on the web page: done (2026-12-27).
+- Still to do: watch it on a phone, then away from home over Tailscale.
 
 **Temperature/humidity sensors and switched outlets:** all Govee.
 - **Read-only (Avery, 2026-12-27): never switch an outlet, by any route, including in tests. Live animals depend on them.** Bluetooth is for listening to broadcasts only: no connections, no commands. The dashboard shows state and has no switch.
-- A 40-second scan from the Pi's permanent spot (2026-12-27) heard ten H5075 sensors, three H5082 dual outlets and one H706C. The Pi's Bluetooth is normally off and was turned off again afterwards.
+- A 40-second scan from the Pi's permanent spot (2026-12-27) heard ten H5075 sensors, three H5082 dual outlets and one H706C. Bluetooth has been on since the sensor listener was installed.
 - H5075 broadcasts temperature, humidity and battery without a connection: manufacturer ID 0xEC88, then a zero byte, a 3-byte number N, and a battery byte. Celsius is N / 10000, humidity is (N mod 1000) / 10. Readings matched the displays on Graham's and Jack's cameras.
 - **Adding a sensor (built 2026-12-27):** "Add a sensor" is on each animal's page, the Environment tab and Settings > Sensors. It lists the sensors the Pi hears with live readings; pick the one that matches the sensor's screen, name it and choose the animal. An animal can have several.
   - `server/sensors.py` is the listener, a separate service (`pet-tracking-sensors`, set up by `server/install.sh`, which also turns Bluetooth on). It scans passively, so the radio never transmits; checked with `btmon` on the Pi. `server/govee.py` reads the broadcasts. All ten sensors come through this way.
-- To do: Avery matches each sensor to its enclosure on the web page. Find out whether the H5082 broadcast includes on/off state: heard passively it sends only its name, and the extra data came from an active scan's reply.
+- Each sensor matched to its animal on the web page: done (2026-12-27), all ten. Only one is assigned to a named range so far.
+- Still to do: find out whether the H5082 broadcast includes on/off state: heard passively it sends only its name, and the extra data came from an active scan's reply.
 
 ## Dashboard design (decided 2026-12-27)
-Modeled on SnekLog's collection page, always dark. On the Pi since 2026-12-27, with example data.
+Modeled on SnekLog's collection page, always dark. On the Pi since 2026-12-27. All of its data is real since the SnekLog import that day.
 - **Menu at the top:** Home, Records, Webcams, Environment, Settings. Animals, Tags and Cameras are under Settings.
 - **Home:** one tile per animal with photo, sex, weight, name, full name and morph, status, last fed and due date. Hungry animals first. Four across on a PC, two on a phone. Only Fed is on the tile; Refused and Undo are on the animal's page.
   - Tiles also show cleaning and weighing when they're due. The Feeding list page (linked from Home) groups what's due by food and logs several animals at once.
@@ -162,10 +166,12 @@ Modeled on SnekLog's collection page, always dark. On the Pi since 2026-12-27, w
 - **Left out of SnekLog's features:** clutches, reports and cage cards, shopping list, medications.
 - **Webcams:** every camera live and muted; tap one for high quality. go2rtc serves the player (`server/video/embed.html`), which the dashboard shows in a frame.
 - **Environment:** each animal has named temperature and humidity ranges (Bask, Enclosure, Hide and so on), kept in its settings. A sensor is assigned to an animal, then to one of that animal's ranges, and is checked against it. No range means no warnings (Avery, 2026-12-27). Outlets only show their state until we know what the Govee models allow.
-- **Sensor graphs:** each added sensor's page shows temperature and humidity over 24 hours, 7 days, 30 days or a year. `server/readings.py` keeps one row per sensor every five minutes, stored with the animal the sensor was on at the time. It's in its own file, `/var/lib/pet-tracking/readings.db`, and **isn't backed up on purpose** (Avery, 2026-12-27).
+- **Sensor graphs:** each added sensor's page opens on the last 4 hours, with buttons for 60 minutes, 4, 12 and 24 hours, week, month and year, plus any start and end date and time. `server/readings.py` keeps one row per sensor per minute for 24 months, then deletes it (Avery, 2026-12-27); ten sensors need 1-2 GB of the 32 GB card. Rows are stored with the animal the sensor was on at the time. An hourly copy keeps long graphs quick. It's in its own file, `/var/lib/pet-tracking/readings.db`, and **isn't backed up on purpose** (Avery, 2026-12-27).
+  - Sensor cards (animal page and Environment) are one link to the sensor's page. Their graph shows the last 4 hours of temperature (scale on the left) and humidity (scale on the right). Every graph's scale runs from the lowest to the highest of the readings and the range's limits (Avery, 2026-12-27).
+  - The listener saves once a minute, to spare the memory card. While the "Add a sensor" page is open it saves the latest readings every 5 seconds, so they can be matched to a sensor's screen.
 - **Photos:** each animal has a gallery with as many photos as you like. One is the highlight, shown on Home and everywhere else (`animals.photo`; the rest are in the `photos` table). Files are in `/var/lib/pet-tracking/photos`, included in the nightly backup.
-- Still to do: go2rtc setup from a script; add a camera by IP address on the web page (today its stream must already be in go2rtc's settings); Govee; the SnekLog import.
-- **SnekLog's data is the correct data.** The eight animals' profiles, usual meals, reminders, target ranges and main photos were imported on 2026-12-27. Still to import: feedings, cleanings, sheds and weights. The feedings and refusals in our app from before then are example data to remove at that point. Keep the animals' IDs, so tags, cameras and sensors stay assigned.
+- Still to do: go2rtc setup from a script; add a camera by IP address on the web page (today its stream must already be in go2rtc's settings); outlet status. Govee sensors and the SnekLog import are done (2026-12-27).
+- **SnekLog's data is the correct data.** The eight animals' profiles, usual meals, reminders, target ranges and main photos were imported on 2026-12-27. So was the history, which replaced all the example entries.
 
 ## Open items
 - Tags sometimes can't reach the Pi for a short spell after joining WiFi (both tags at once, cause unknown; Pi WiFi power saving ruled out). The tags retry and buttons keep working, so this only delays an update.
@@ -176,9 +182,10 @@ Modeled on SnekLog's collection page, always dark. On the Pi since 2026-12-27, w
   - 4.2": SSD1683, or a different driver on boards with a green round sticker on the back. Ours is the green-sticker type: its factory firmware exactly matches Elecrow's image for that variant. Use the `arduino_A_green_circular_sticker_on_the_back` example code.
   - Firmware can tell the two types apart at startup: after a reset, BUSY idles high on ours; SSD16xx should idle low. `display-test/` does this check and has a working full refresh for both boards.
 - Whether the board can read its battery voltage.
-- Which SnekLog records besides feedings are needed, and whether SnekLog can export its history.
-- Manually add/remove feedings from db via web GUI (with date/time). Scheduled as step 3 of replacing SnekLog.
+- [Done 2026-12-27] Which SnekLog records besides feedings are needed, and whether SnekLog can export its history: cleanings, sheds and weights, and yes.
+- [Done 2026-12-27] Manually add/remove feedings from db via web GUI (with date/time).
 - Migrate "Refused" button to up/down menu on tags, replace with "Maintenance" button to log enclosure maintenance.  With the "Refused" tucked away, there's no reason to differentiate tag types - all animals will now get fed & refused (all animals get maintenance as well).
 
 ## Notes for Claude
+- Temporary things to deal with later go in DEBT.md, not here.
 - SnekLog export is in the sneklog-dump folder and has been gitignored.

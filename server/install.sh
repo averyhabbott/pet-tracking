@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Install or update the feeding server on the Pi. Run as your normal user:
 #   bash server/install.sh
+# nginx serves the dashboard and the cameras on port 80 (nginx.conf).
 # It also installs the Bluetooth listener for temperature sensors and turns Bluetooth on.
 # The database lives in /var/lib/pet-tracking and is kept across updates.
 set -euo pipefail
@@ -20,7 +21,7 @@ After=network.target
 User=$(id -un)
 WorkingDirectory=$PWD
 StateDirectory=pet-tracking
-Environment=PET_DB=/var/lib/pet-tracking/pets.db PET_PORT=8080
+Environment=PET_DB=/var/lib/pet-tracking/pets.db PET_PORT=8081
 ExecStart="$PWD/.venv/bin/python" app.py
 Restart=on-failure
 RestartSec=3
@@ -53,14 +54,22 @@ sudo systemctl daemon-reload
 sudo systemctl enable pet-tracking pet-tracking-sensors
 sudo systemctl restart pet-tracking
 
+[ -x /usr/sbin/nginx ] || { sudo apt-get update -q; sudo apt-get install -y -q nginx; }
+sudo install -m 644 nginx.conf /etc/nginx/sites-available/pet-tracking
+sudo ln -sf ../sites-available/pet-tracking /etc/nginx/sites-enabled/pet-tracking
+sudo rm -f /etc/nginx/sites-enabled/default
+sudo nginx -t
+sudo systemctl enable nginx
+sudo systemctl restart nginx
+
 for _ in $(seq 20); do
-  if .venv/bin/python -c 'import urllib.request as u; u.urlopen("http://127.0.0.1:8080/", timeout=2)' 2>/dev/null; then
+  if .venv/bin/python -c 'import urllib.request as u; u.urlopen("http://127.0.0.1/", timeout=2)' 2>/dev/null; then
     sudo systemctl restart pet-tracking-sensors
-    echo "Running: http://$(hostname).local:8080"
+    echo "Running: http://$(hostname).local"
     exit 0
   fi
   sleep 1
 done
 echo "The server did not start. Logs:"
-journalctl -u pet-tracking -n 30 --no-pager
+journalctl -u pet-tracking -u nginx -n 30 --no-pager
 exit 1

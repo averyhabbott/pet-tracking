@@ -1,20 +1,22 @@
 {% for s in sensors %}
-<section class="env{% if s.temp_problem or s.humidity_problem %} alert{% endif %}">
+<a class="env{% if s.temp_problem or s.humidity_problem %} alert{% endif %}" href="{{ url_for('sensor_page', sensor_id=s.id) }}">
 <h2>{{ s.titles[0] }}</h2>
 {% if s.titles|length > 1 %}<p class="soft">{{ s.titles[1:]|join(" \u00b7 ") }}</p>{% endif %}
 <dl>
-{% for label, value, unit, problem, target in [
-  ('Temperature', s.temp_f, '°F', s.temp_problem, s.temp_target),
-  ('Humidity', s.humidity, '%', s.humidity_problem, s.humidity_target)] %}
-<div><dt>{{ label }}</dt>
+{% for key, label, value, unit, problem, target in [
+  ('temp', 'Temperature', s.temp_f, '°F', s.temp_problem, s.temp_target),
+  ('humidity', 'Humidity', s.humidity, '%', s.humidity_problem, s.humidity_target)] %}
+<div><dt{% if s.spark %} class="swatch {{ key }}"{% endif %}>{{ label }}</dt>
 <dd{% if s.stale %} class="old"{% endif %}><b>{% if value is none %}--{% else %}{{ '%.1f'|format(value) if unit == '°F' else '%.0f'|format(value) }}{{ unit }}{% endif %}</b>
 {% if problem %}<strong class="problem">{{ problem }}</strong>{% endif %}
 {% if target %}<span>Target {{ target }} {{ unit }}</span>{% endif %}</dd></div>
 {% endfor %}
 </dl>
-<a class="spark" href="{{ url_for('sensor_page', sensor_id=s.id) }}">{% if s.spark %}<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="trace" d="{{ s.spark }}"/></svg>{% endif %}<span>{{ 'Temperature, last 24 hours' if s.spark else 'Graphs' }}</span></a>
-<p class="change"><a href="{{ url_for('sensor_settings') }}#sensor-{{ s.id }}">{{ "Change" if s.range or not s.animal_id else "Pick a range" }}</a></p>
+{% if s.spark %}<div class="spark" aria-hidden="true">
+{% for l in s.spark %}<div class="marks {{ l.key }}">{% for m in l.marks %}<span>{{ m }}</span>{% endfor %}</div>{% endfor %}
+<svg viewBox="0 0 100 100" preserveAspectRatio="none">{% for l in s.spark %}<g class="{{ l.key }}">{% for y in l.limits %}<path class="edge" d="M0 {{ y }} H100"/>{% endfor %}<path class="trace" d="{{ l.line }}"/></g>{% endfor %}</svg>
+<p class="when"><span>4 hours ago</span><span>Now</span></p></div>{% endif %}
 {% if s.stale %}<p class="problem">{% if s.read_at %}No reading since {{ fmt(s.read_at) }}{% else %}No reading yet{% endif %}</p>{% endif %}
 {% if s.low_battery %}<p class="problem">Battery low ({{ s.battery }}%)</p>{% endif %}
-</section>
+</a>
 {% endfor %}

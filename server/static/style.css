@@ -57,7 +57,8 @@ a { color: var(--accent); }
 .cam.big { max-width: calc((100vh - 170px) * 16 / 9); }
 
 .envs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 18px; }
-.env { padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; }
+.env { display: block; color: inherit; text-decoration: none; padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; }
+a.env:hover { border-color: var(--soft); }
 .env.alert { border-color: var(--hungry); }
 .env h2 { margin: 0; }
 .env p { margin: 0; }
@@ -70,26 +71,35 @@ a { color: var(--accent); }
 .problem { color: var(--hungry); }
 .now .env + .env { margin-top: 14px; }
 .add { margin: 16px 0 0; }
-.trace { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
-.band { fill: var(--accent); opacity: .22; }
-.spark { display: block; margin-top: 12px; font-size: .85rem; }
-.spark svg { display: block; width: 100%; height: 44px; padding: 2px 0; overflow: visible; }
+.trace { fill: none; stroke: var(--c); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.band { fill: var(--c); opacity: .22; }
+.temp { --c: #c98500; }
+.growth { --c: var(--weight); }
+.humidity { --c: #3d94d6; }
+.spark { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 8px; margin-top: 16px; font-size: .78rem; }
+.spark svg { grid-area: 1 / 2; display: block; width: 100%; height: 96px; overflow: visible; border: solid var(--line); border-width: 1px 0; }
+.spark .edge { stroke: var(--c); stroke-dasharray: 4 4; opacity: .7; vector-effect: non-scaling-stroke; }
+.marks { grid-area: 1 / 1; display: flex; flex-direction: column; justify-content: space-between; margin: -.7em 0; text-align: right; color: color-mix(in srgb, var(--c), #fff 35%); font-variant-numeric: tabular-nums; }
+.marks.humidity { grid-area: 1 / 3; text-align: left; }
+.env .when { grid-area: 2 / 2; display: flex; justify-content: space-between; color: var(--soft); }
+.swatch::before { content: ""; display: inline-block; width: 14px; height: 3px; margin-right: 6px; border-radius: 2px; vertical-align: middle; background: var(--c); }
 .climate { margin-bottom: 16px; padding: 16px 30px 12px 72px; }
 .climate h2 { margin: 0 0 18px -52px; }
 .climate h2 span { font-size: 1rem; font-weight: 400; }
+.window { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin: 0 0 18px; }
+.window label { flex: 0 1 230px; }
 .climate .plot { touch-action: pan-y; }
 .plot .limit { background: none; border-top: 1px dashed var(--hungry); }
 .plot .limit span { right: 0; bottom: 2px; padding: 0 4px; color: var(--text); background: rgb(21 27 21 / .8); }
 .reading { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--soft); pointer-events: none; }
 .reading[hidden] { display: none; }
-.reading::after { content: ""; position: absolute; bottom: var(--up); left: 50%; width: 10px; height: 10px; margin: 0 0 -5px -5px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--card); }
+.reading::after { content: ""; position: absolute; bottom: var(--up); left: 50%; width: 10px; height: 10px; margin: 0 0 -5px -5px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 2px var(--card); }
 .reading p { position: absolute; top: -8px; left: 10px; width: max-content; margin: 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: #263026; font-size: .85rem; }
 .reading.flip p { left: auto; right: 10px; }
 .reading b { display: block; font-size: 1.05rem; }
 table { width: 100%; max-width: 620px; border-collapse: collapse; }
 th, td { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line); text-align: left; font-weight: 400; font-variant-numeric: tabular-nums; }
 thead th { color: var(--soft); }
-.env .change { margin-top: 8px; font-size: .9rem; }
 #ranges { scroll-margin-top: 70px; }
 .sheets { display: grid; margin-bottom: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 14px; align-items: start; }
 .sheet { max-width: none; margin: 0; scroll-margin-top: 80px; }
@@ -188,11 +198,11 @@ summary { padding: 12px 0; margin-top: 16px; font-size: 1.15rem; font-weight: 70
 .key { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--line); color: var(--soft); font-size: .85rem; }
 .key .point { position: static; margin: 0 -4px 0 6px; }
 .growth { padding: 22px 30px 12px 84px; }
-.plot { position: relative; height: 200px; --c: var(--weight); }
+.plot { position: relative; height: 200px; }
 .plot i { position: absolute; left: 0; right: 0; height: 1px; background: var(--line); }
 .plot i span { position: absolute; right: 100%; bottom: -.7em; padding-right: 10px; color: var(--soft); font-size: .8rem; font-style: normal; white-space: nowrap; }
 .plot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-.plot polyline { fill: none; stroke: var(--c); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.plot polyline { fill: none; stroke: var(--weight); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .plot .point { top: auto; margin: 0 0 -12px -12px; }
 .dates { position: relative; height: 22px; margin-top: 8px; }
 

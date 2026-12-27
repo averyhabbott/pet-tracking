@@ -370,7 +370,7 @@ class Web(unittest.TestCase):
         self.assertEqual(self.c.post("/cameras", data=dict(name="Cam", stream="rtsp://x")).status_code, 400)
         self.c.post("/cameras", data=dict(name="Cam", stream="noodle", animal_id=1))
         for path in ("/webcams", "/animals/1"):
-            self.assertIn("http://localhost:1984/embed.html?src=noodle", self.c.get(path).text)
+            self.assertIn("/video/embed.html?src=noodle", self.c.get(path).text)
         self.assertIn("src=noodle_hd", self.c.get("/webcams/1").text)
         self.c.post("/animals/1/retire")
         self.assertNotIn("Noodle", self.c.get("/webcams").text)
@@ -411,7 +411,7 @@ class Web(unittest.TestCase):
         self.c.post(link, data=sensor)
         text = self.c.get("/environment").text
         self.assertNotIn("Target", text)  # no range, no warnings
-        self.assertIn("Pick a range", text)
+        self.assertIn("Pick a range", self.c.get("/sensors/1").text)
         self.c.post("/sensors/1", data=dict(sensor, range_id=1))
         for page in ("/environment", "/animals/1"):
             text = self.c.get(page).text
@@ -427,7 +427,7 @@ class Web(unittest.TestCase):
         self.c.post(ranges + "/3", data=dict(name="Hide", temp_max=125))
         self.assertNotIn("Too warm", self.c.get("/environment").text)
         self.c.post(ranges + "/3", data=dict(remove=1))
-        self.assertIn("Pick a range", self.c.get("/environment").text)
+        self.assertIn("Pick a range", self.c.get("/sensors/1").text)
         self.c.post("/sensors/1", data=dict(sensor, range_id=1))
         self.c.post("/animals/1/retire")
         self.assertNotIn("Target", self.c.get("/environment").text)
@@ -439,7 +439,7 @@ class Web(unittest.TestCase):
         con.commit()
         con.close()
 
-    def points(self, period="day", sensor=1):
+    def points(self, period="24h", sensor=1):
         found = re.findall(r'data-points="([^"]*)"', self.c.get(f"/sensors/{sensor}?period={period}").text)
         return [json.loads(html.unescape(f)) for f in found]
 
@@ -462,19 +462,68 @@ class Web(unittest.TestCase):
         self.assertEqual(len(self.points("year")[0]), 3)
         self.assertEqual(self.c.get("/sensors/1?period=nope").status_code, 200)
         self.assertEqual(self.c.get("/sensors/9").status_code, 404)
+        self.assertEqual([p[2] for p in self.points("4h")[0]], ["118.0\u00b0F", "122.0\u00b0F"])
+        self.assertEqual(len(self.points("60m")[0]), 1)
+        self.assertIn('?period=4h" aria-current', self.c.get("/sensors/1").text)
+        custom = self.c.get("/sensors/1?from=2025-12-29T11:00&to=2025-12-29T13:00").text
+        self.assertIn("60.0\u00b0F", html.unescape(custom))
+        self.assertNotIn("aria-current=\"true\">4 hours", custom)
+        self.assertNotIn("data-refresh", custom)
+        for bad in ("from=2025-12-30T11:00&to=2025-12-29T13:00", "from=x&to=y", "from=2027-01-01T00:00&to=2027-01-02T00:00",
+                    "from=0001-01-01T00:00&to=0001-01-02T00:00", "to=2025-12-29T13:00"):
+            page = self.c.get("/sensors/1?" + bad)
+            self.assertEqual(page.status_code, 200)
+            self.assertIn("before the end", html.unescape(page.text))
+        self.assertEqual(self.c.get("/sensors/1?from=0001-01-01T00:00&to=9999-12-31T23:59").status_code, 200)
         self.assertIn('class="trace"', self.c.get("/environment").text)
-        self.assertIn('class="trace"', self.c.get("/animals/1").text)
+        page = self.c.get("/animals/1").text
+        card = page[page.index('<a class="env'):]
+        card = card[:card.index("</a>")]
+        self.assertIn('href="/sensors/1"', card)
+        self.assertEqual(card.count("<a "), 1)  # the whole card is the only link
+        self.assertEqual(card.count('class="trace"'), 2)
+        self.assertEqual(re.findall(r"<span>([\d.]+(?:\u00b0|%))</span>", card), ["130\u00b0", "120\u00b0", "110\u00b0", "14.5%", "12%", "9.5%"])
         self.c.post("/sensors/1", data=dict(name="Probe", animal_id=2))  # the history stays with the first animal
         self.assertIn("No history", self.c.get("/sensors/1").text)
 
     def test_graph_dates_across_a_clock_change(self):
         self.now = at(2026, 11, 3, 12)
-        for period in readings.PERIODS:
-            _, length, _ = readings.PERIODS[period]
-            ticks = readings.time_ticks(period, self.now - length, self.now, TZ)
-            self.assertTrue(3 <= len(ticks) <= 13, (period, ticks))
-            self.assertEqual(len({t["text"] for t in ticks}), len(ticks))
+        for length in [p[1] for p in readings.PERIODS.values()] + [2 * 86400, 60 * 86400, readings.KEEP]:
+            ticks = readings.time_ticks(self.now - length, self.now, TZ)
+            self.assertTrue(3 <= len(ticks) <= 13, (length, ticks))
+            if length != 2 * 86400:  # noon comes round twice
+                self.assertEqual(len({t["text"] for t in ticks}), len(ticks))
             self.assertTrue(all(0 <= t["left"] <= 100 for t in ticks))
+        change = at(2026, 11, 1, 4)
+        self.assertEqual([t["text"] for t in readings.time_ticks(change - 4 * 3600, change, TZ)],
+                         ["1 AM", "1 AM", "2 AM", "3 AM"])
+
+    def test_scale_covers_readings_and_limits(self):
+        rows = [dict(temp_low=75.2, temp_high=80, humidity_low=99, humidity_high=100)]
+        limits = dict(temp_min=72, temp_max=88, humidity_min=None, humidity_max=None)
+        self.assertEqual(readings.scale(rows, limits, "temp"), (72, 88, [72, 75, 80, 85, 88]))
+        self.assertEqual(readings.scale(rows, dict(limits, temp_min=77), "temp")[:2], (75.2, 88))
+        self.assertEqual(readings.scale(rows, dict(limits, temp_min=None, temp_max=None), "temp")[:2], (75.2, 80))
+        self.assertEqual(readings.scale(rows, limits, "humidity")[:2], (95, 100))
+
+    def test_history_is_deleted_after_two_years(self):
+        self.past((readings.KEEP + 7200, 50, 40), (readings.KEEP - 7200, 60, 40), (0, 70, 40))
+        con = readings.connect(os.path.join(self.dir.name, "t.db"))
+        readings.prune(con, self.now)
+        for table in readings.TABLES:
+            self.assertEqual([r[0] for r in con.execute(f"SELECT temp FROM {table} ORDER BY at")], [60, 70])
+        con.close()
+
+    def test_older_history_joins_the_hourly_table(self):
+        self.past((0, 70, 40), (60, 80, 40), (120, 90, 40))
+        con = readings.connect(os.path.join(self.dir.name, "t.db"))
+        before = [tuple(r) for r in con.execute("SELECT * FROM hourly")]
+        con.executescript("DROP TABLE hourly; PRAGMA user_version = 0;")
+        con.close()
+        for _ in range(2):  # the second time changes nothing
+            con = readings.connect(os.path.join(self.dir.name, "t.db"))
+            self.assertEqual([tuple(r) for r in con.execute("SELECT * FROM hourly")], before)
+            con.close()
 
     def hear(self, address="aa:bb:cc:00:1a:51", name="GVH5075_1A51", **over):
         con = db.connect(os.path.join(self.dir.name, "t.db"))

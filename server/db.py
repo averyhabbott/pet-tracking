@@ -1,6 +1,7 @@
 """SQLite storage. All times are UTC epoch seconds."""
 import sqlite3
 import time
+from pathlib import Path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -137,6 +138,14 @@ def init(path: str) -> None:
 
 def settings(con) -> dict:
     return {r["key"]: r["value"] for r in con.execute("SELECT key, value FROM settings")}
+
+
+def adding(database: str, now_open: bool = False) -> bool:
+    """Whether someone has the Add a sensor page open, so the listener should save readings as they come."""
+    mark = Path(database).with_name("adding-sensor")
+    if now_open:
+        mark.touch()
+    return mark.exists() and abs(time.time() - mark.stat().st_mtime) < 30
 
 
 def hear(con, r: dict) -> None:
