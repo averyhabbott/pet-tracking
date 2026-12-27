@@ -116,7 +116,7 @@ Schematics, manuals and example code. Vendor PDFs are kept locally in `CrowPanel
 
 ## Build order
 1. Pi server: database, tag API, dashboard and settings web page. Done: installed and running on the Pi (2026-12-26).
-2. Tag firmware: display driver, buttons, WiFi, sleep/wake. Written and flashed to both boards (2026-12-26); firmware 1.3.1 is on both. Real presses of FED, REFUSED and undo work on earlier builds (the last undo test was on 1.3.0). Tests put off for now: a press while the Pi is offline, the 5:00 AM change to HUNGRY, undo on 1.3.1, and the server starting after a Pi reboot.
+2. Tag firmware: display driver, buttons, WiFi, sleep/wake. Written and flashed to both boards (2026-12-26); firmware 1.3.1 is on both. Real presses of FED, REFUSED and undo work. Tests put off for now: a press while the Pi is offline, the 5:00 AM change to HUNGRY, and the server starting after a Pi reboot.
 3. Bring up the first tags on USB.
 4. Battery validation: polarity, sleep current, low-battery cutoff.
 5. Order the remaining tags. Buy them all in one batch to avoid hardware variation.
