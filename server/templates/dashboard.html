@@ -2,6 +2,7 @@
 {% block head %}<meta http-equiv="refresh" content="60">{% endblock %}
 {% block body %}
 <h1>Feeding</h1>
+{% if backup_late %}<p class="notice warn">The last cloud backup was {{ backup_late }}. Check the Pi.</p>{% endif %}
 <div class="cards">
 {% for a in animals %}
 <section class="card {{ a.status|lower }}">

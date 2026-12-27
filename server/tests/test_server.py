@@ -1,4 +1,6 @@
 import os
+import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -9,6 +11,8 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app as server
+import backup
+import db
 import feeding
 
 TZ, FIVE = ZoneInfo("America/Chicago"), time(5)
@@ -174,6 +178,71 @@ class Web(unittest.TestCase):
         self.assertEqual(self.c.post("/settings", data=dict(flip_time="06:30", timezone="America/Denver", check_in_minutes=30)).status_code, 302)
         self.assertIn(b"06:30", self.c.get("/settings").data)
         self.assertEqual(self.c.post("/animals/1/log", data=dict(type="fed"), headers={"Origin": "http://evil.test"}).status_code, 403)
+
+
+
+class Backup(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.db, self.repo, self.cloud = (str(self.dir / n) for n in ("pets.db", "backup", "cloud.git"))
+        self.git("init", "-q", "--bare", "-b", "main", self.cloud)
+        self.git("init", "-q", "-b", "main", self.repo)
+        self.git("-C", self.repo, "remote", "add", "origin", self.cloud)
+        db.init(self.db)
+        self.add("Zo\u00eb's; 'snake'")
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], check=True, capture_output=True, encoding="utf-8").stdout
+
+    def add(self, name):
+        con = db.connect(self.db)
+        con.execute("INSERT INTO animals (name, interval_days) VALUES (?, 7)", (name,))
+        con.execute("INSERT INTO events (animal_id, type, at, source) VALUES (last_insert_rowid(), 'fed', 1000, 'web')")
+        con.commit()
+        con.close()
+
+    def rows(self, path):
+        con = sqlite3.connect(path)
+        try:
+            return {t: con.execute(f"SELECT * FROM {t}").fetchall() for t in ("animals", "events", "tags", "settings")}
+        finally:
+            con.close()
+
+    def test_cloud_copy_restores_to_the_same_data(self):
+        backup.backup(self.db, self.repo)
+        dump, new = self.dir / "from_cloud.sql", str(self.dir / "new.db")
+        dump.write_text(self.git("-C", self.cloud, "show", "main:pets.sql"), encoding="utf-8")
+        backup.restore(str(dump), new)
+        self.assertEqual(self.rows(new), self.rows(self.db))
+        with self.assertRaises(FileExistsError):
+            backup.restore(str(dump), new)
+        page = server.create_app(new).test_client().get("/")
+        self.assertEqual(page.status_code, 200)
+
+    def test_failed_push_is_not_a_success_and_is_sent_later(self):
+        self.git("-C", self.repo, "remote", "set-url", "origin", str(self.dir / "missing.git"))
+        with self.assertRaises(subprocess.CalledProcessError):
+            backup.backup(self.db, self.repo)
+        self.assertIsNone(backup.last_success(self.db))
+        self.git("-C", self.repo, "remote", "set-url", "origin", self.cloud)
+        backup.backup(self.db, self.repo)
+        self.assertIsNotNone(backup.last_success(self.db))
+        self.assertIn("snake", self.git("-C", self.cloud, "show", "main:pets.sql"))
+
+    def test_missing_database_is_an_error(self):
+        with self.assertRaises(sqlite3.OperationalError):
+            backup.dump(str(self.dir / "nope.db"))
+
+    def test_dashboard_warns_only_when_backups_stop(self):
+        c = server.create_app(self.db).test_client()
+        self.assertNotIn(b"cloud backup", c.get("/").data)
+        self.assertIn(b"Not set up", c.get("/settings").data)
+        backup.stamp_file(self.db).write_text(str(int(server.time.time()) - 86400))
+        self.assertNotIn(b"cloud backup", c.get("/").data)
+        backup.stamp_file(self.db).write_text(str(int(server.time.time()) - 3 * 86400))
+        self.assertIn(b"cloud backup", c.get("/").data)
 
 
 if __name__ == "__main__":

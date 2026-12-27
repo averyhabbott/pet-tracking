@@ -28,3 +28,4 @@ label { display: grid; gap: 4px; color: var(--soft); }
 .list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .undone { color: var(--soft); text-decoration: line-through; }
 .notice { padding: 12px 16px; border: 1px solid var(--accent); border-radius: 8px; }
+.warn { border-color: var(--hungry); }

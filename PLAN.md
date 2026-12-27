@@ -1,22 +1,23 @@
 # Pet Feeding Display — Plan
 
-_Last updated: 2026-12-26_
+_Last updated: 2026-12-27_
 
 ## Goal
-A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on the tag logs a feeding. Feeding state is shared between both keepers, and SnekLog gets a copy of the history later.
+A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on the tag logs a feeding. Feeding state is shared between both keepers, at home or away. This replaces SnekLog (decided 2026-12-26).
 
 ## Architecture
 - **Tags:** one CrowPanel e-paper board per enclosure, all running the same firmware. Each tag talks to the Pi over WiFi using HTTP.
 - **Pi 4 (server):** Python + SQLite. It is the source of truth for animals, schedules, tag assignments and the event log. It serves a web page for the dashboard and for settings.
 - **Dashboard:** the Pi's web page. Later, a 7" touchscreen on the Pi will show it in a full-screen browser.
-- **SnekLog:** gets a downstream sync only, added later. Its API access is still pending (Avery is emailing SnekLog).
+- **Access away from home:** Tailscale (private VPN) on the Pi and both keepers' phones, opening the same web page. No router ports are opened. Tags keep using home WiFi. If the Pi or home internet is down, there is no access from away.
+- **SnekLog:** being replaced, so no sync. Keep using it until backups run and its history is moved over.
 - **No MQTT broker.** Plain HTTP is enough.
 
 ### Server (`server/`)
 - Flask + waitress on port 8080, run by systemd. The database is `/var/lib/pet-tracking/pets.db`, outside the repo.
 - Install or update on the Pi: `bash server/install.sh` as the normal user.
 - Tests: `python server/tests/test_server.py`.
-- No login. Anyone on the home network can use it, so don't expose the port to the internet.
+- No login. Anyone on the home network can use it, so don't expose the port to the internet. Away from home, use Tailscale only.
 - Timezone, the HUNGRY time and the tag check-in interval are on the Settings page (defaults: America/Chicago, 5:00 AM, 15 minutes).
 
 **Tag firmware (`tag/`):** built per screen size from the same source. WiFi details and the Pi's hostname come from `.env` at build time (see `.env.example`).
@@ -121,7 +122,12 @@ Schematics, manuals and example code. Vendor PDFs are kept locally in `CrowPanel
 4. Battery validation: polarity, sleep current, low-battery cutoff.
 5. Order the remaining tags. Buy them all in one batch to avoid hardware variation.
 6. Pi 7" touchscreen kiosk.
-7. SnekLog sync.
+
+Replacing SnekLog comes before the touchscreen, and doesn't wait for steps 4 and 5:
+1. Tailscale on the Pi (done 2026-12-26) and both phones.
+2. Nightly database backup to a private GitHub repo (`server/backup.py`, set up with `server/setup_backup.sh`). Runs at 3:30 AM, or at the next start if the Pi was off. The dashboard warns if none has worked for 2.5 days. Running on the Pi since 2026-12-26; a restore from GitHub matched the live data.
+3. Add and remove feedings on the web page with a date and time. The page can only log "now" and undo the latest entry today.
+4. Anything else used in SnekLog (weights, sheds, notes and so on; list needed from Avery), and its history if it can be exported.
 
 ## Open items
 - Tags sometimes can't reach the Pi for a short spell after joining WiFi (both tags at once, cause unknown; Pi WiFi power saving ruled out). The tags retry and buttons keep working, so this only delays an update.
@@ -132,4 +138,5 @@ Schematics, manuals and example code. Vendor PDFs are kept locally in `CrowPanel
   - 4.2": SSD1683, or a different driver on boards with a green round sticker on the back. Ours is the green-sticker type: its factory firmware exactly matches Elecrow's image for that variant. Use the `arduino_A_green_circular_sticker_on_the_back` example code.
   - Firmware can tell the two types apart at startup: after a reset, BUSY idles high on ours; SSD16xx should idle low. `display-test/` does this check and has a working full refresh for both boards.
 - Whether the board can read its battery voltage.
-- SnekLog API access.
+- Which SnekLog records besides feedings are needed, and whether SnekLog can export its history.
+- Manually add/remove feedings from db via web GUI (with date/time). Scheduled as step 3 of replacing SnekLog.

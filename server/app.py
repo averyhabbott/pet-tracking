@@ -8,11 +8,13 @@ from zoneinfo import ZoneInfo, available_timezones
 
 from flask import Flask, abort, current_app, flash, g, jsonify, redirect, render_template, request, url_for
 
+import backup
 import db
 import feeding
 
 MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
 MAX_EVENTS = 200
+BACKUP_LATE = 60 * 60 * 60  # 2.5 days, so one missed night doesn't warn
 
 
 def get_db():
@@ -140,7 +142,10 @@ def create_app(database: str) -> Flask:
         rows = get_db().execute("SELECT * FROM animals WHERE retired_at IS NULL "
                                 "ORDER BY name COLLATE NOCASE").fetchall()
         animals = sorted((describe(a, now) for a in rows), key=lambda a: a["status"] != "HUNGRY")
-        return render_template("dashboard.html", animals=animals)
+        saved = backup.last_success(database)
+        late = saved is not None and now - saved > BACKUP_LATE
+        return render_template("dashboard.html", animals=animals,
+                               backup_late=feeding.format_time(saved, rules()[1]) if late else None)
 
     @app.post("/animals/<int:animal_id>/log")
     def log_event(animal_id):
@@ -239,7 +244,9 @@ def create_app(database: str) -> Flask:
             con.commit()
             flash("Saved.")
             return redirect(url_for("settings"))
-        return render_template("settings.html", s=db.settings(con), zones=sorted(available_timezones()))
+        saved = backup.last_success(database)
+        return render_template("settings.html", s=db.settings(con), zones=sorted(available_timezones()),
+                               backup_text=feeding.format_time(saved, rules()[1]) if saved else None)
 
     return app
 

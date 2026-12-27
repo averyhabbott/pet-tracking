@@ -10,4 +10,6 @@
 </select></label>
 <button class="primary">Save</button>
 </form>
+<h2>Cloud backup</h2>
+<p>{% if backup_text %}Last backup: {{ backup_text }}{% else %}Not set up.{% endif %}</p>
 {% endblock %}
