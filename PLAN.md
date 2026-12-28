@@ -23,7 +23,7 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
 **Tag firmware (`tag/`):** built per screen size from the same source.
 - **Flashing (Avery, 2026-12-27):** plug the tag into the Pi by USB, then Settings > Tags > "Add or update a tag". The Pi builds the firmware itself with PlatformIO (`server/install.sh` sets it up), writes it, sends the WiFi details, waits for the tag to connect, then asks which animal it's for (`server/flash.py`). The screen size is guessed from the USB chip and can be changed.
 - The firmware holds no secrets. The WiFi details for tags are entered on that page and kept on the Pi in `/var/lib/pet-tracking/tag-wifi.json`, outside the database so they aren't in the backup. The tag gets them and the Pi's hostname over USB and saves them in its flash.
-- **Offline since the server moved to port 80 (2026-12-27).** Firmware 1.4.0 fixes it; see DEBT.md.
+- The 4.2" (Jack) was flashed with 1.4.0 this way on 2026-12-27. The 2.13" is on hold and off the tag list; it still has 1.3.1, which uses the old port 8080.
 - Finds the Pi by hostname once, then remembers its IP and looks it up again only if that stops answering.
 - Joins the strongest access point, because the house has a mesh with one network name.
 - `preview_213` and `preview_42` builds print sample screens over USB for checking layouts.
@@ -121,14 +121,14 @@ Schematics, manuals and example code. Vendor PDFs are kept locally in `CrowPanel
 
 ## Build order
 1. Pi server: database, tag API, dashboard and settings web page. Done: installed and running on the Pi (2026-12-26).
-2. Tag firmware: display driver, buttons, WiFi, sleep/wake. Written and flashed to both boards (2026-12-26); firmware 1.3.1 is on both. Real presses of FED, REFUSED and undo work. Tests put off for now: a press while the Pi is offline, the 5:00 AM change to HUNGRY, and the server starting after a Pi reboot.
+2. Tag firmware: display driver, buttons, WiFi, sleep/wake. Written and flashed to both boards (2026-12-26); the 4.2" has had 1.4.0 since 2026-12-27. Real presses of FED, REFUSED and undo work. Tests put off for now: a press while the Pi is offline, the 5:00 AM change to HUNGRY, and the server starting after a Pi reboot.
 3. Bring up the first tags on USB. Done (2026-12-26).
 4. Battery validation: polarity, sleep current, low-battery cutoff.
 5. Order the remaining tags, all 4.2". Buy them all in one batch to avoid hardware variation.
 6. Pi 7" touchscreen kiosk.
 
 Replacing SnekLog comes before the touchscreen, and doesn't wait for steps 4 and 5:
-1. Tailscale on the Pi: done (2026-12-26). Both phones: still to do; the Pi was the only device on it on 2026-12-27.
+1. Tailscale on the Pi: done (2026-12-26). Avery's phone reaches the dashboard through it on and off WiFi (2026-12-27). The other phone: not confirmed.
 2. Nightly database backup to a private GitHub repo (`server/backup.py`, set up with `server/setup_backup.sh`). Runs at 3:30 AM, or at the next start if the Pi was off. The dashboard warns if none has worked for 2.5 days. Tested on the Pi, including a restore from GitHub. Back on since 2026-12-27, after the SnekLog import.
 3. Add and remove feedings on the web page with a date and time. Done (2026-12-27).
 4. Everything else used in SnekLog. Done (2026-12-27): weights, sheds, cleanings and notes can be logged, and the animals' profiles and photos are imported.
@@ -187,8 +187,8 @@ Modeled on SnekLog's collection page, always dark. On the Pi since 2026-12-27. A
 - Whether the board can read its battery voltage.
 - [Done 2026-12-27] Which SnekLog records besides feedings are needed, and whether SnekLog can export its history: cleanings, sheds and weights, and yes.
 - [Done 2026-12-27] Manually add/remove feedings from db via web GUI (with date/time).
-- [Built 2026-12-27, not on the tags yet] Migrate "Refused" button to up/down menu on tags, replace with "Maintenance" button to log enclosure maintenance.  With the "Refused" tucked away, there's no reason to differentiate tag types - all animals will now get fed & refused (all animals get maintenance as well).
-- Help get this transformed into an easy one-click 'mobile app' type approach on IOS
+- [Done 2026-12-27, on the 4.2"] Migrate "Refused" button to up/down menu on tags, replace with "Maintenance" button to log enclosure maintenance.  With the "Refused" tucked away, there's no reason to differentiate tag types - all animals will now get fed & refused (all animals get maintenance as well).
+- [Done 2026-12-27] Help get this transformed into an easy one-click 'mobile app' type approach on IOS. The app is named Critterdex and has its own icon (`server/static/icon.svg`; the PNGs are made from it). Adding it to the home screen opens it full screen. Use the Tailscale address, which works on and off the home WiFi.
 - Embed camera controls (all cameras are PTZ)
 
 ## Notes for Claude
