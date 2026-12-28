@@ -3,7 +3,6 @@
 {% block head %}<meta http-equiv="refresh" content="60">{% endblock %}
 {% block body %}
 <header class="title">
-<h1>Home</h1>
 <p><b>{{ animals|length }}</b> animal{{ '' if animals|length == 1 else 's' }} &middot; <b>{{ to_feed }}</b> to feed
 {%- if to_clean %} &middot; <b>{{ to_clean }}</b> to clean{% endif %}{% if to_weigh %} &middot; <b>{{ to_weigh }}</b> to weigh{% endif %}</p>
 <span class="links"><a class="button" href="{{ url_for('feeding_list') }}">Feeding list</a><a class="button" href="{{ url_for('log', kind='fed') }}">Log something</a></span>

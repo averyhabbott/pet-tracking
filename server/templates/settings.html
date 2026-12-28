@@ -1,7 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Settings{% endblock %}
 {% block body %}
-<h1>Settings</h1>
 <form method="post" class="fields">
 <label>Change to HUNGRY at <input type="time" name="flip_time" required value="{{ s.flip_time }}"></label>
 <label>Tags check in every (minutes) <input type="number" name="check_in_minutes" min="1" max="1440" required value="{{ s.check_in_minutes }}"></label>
