@@ -14,6 +14,7 @@ These would be lost if the Pi had to be rebuilt.
 - **One-time database upgrades:** the Pi's data has already been through all of these. Remove each with its test.
   - `server/db.py`, `init`: turning an animal's single range into a named range, and adding its single photo to the gallery.
   - `server/db.py`, `init`: dropping the `two_buttons` column (added 2026-12-27).
+  - `server/db.py`, `init`: rebuilding the `care` table without its fixed list of kinds (added 2026-12-27).
   - `server/readings.py`: filling the hourly table from older history.
 
 ## Jack's tag still has the Pi's old name

@@ -25,7 +25,7 @@
 #include "epd.h"
 #include "screens.h"
 
-constexpr char FIRMWARE[] = "1.4.0";
+constexpr char FIRMWARE[] = "1.5.0";
 constexpr uint16_t SERVER_PORT = 80;
 constexpr time_t CLOCK_VALID = 1767225600;  // 2026-01-01; anything earlier means "not set"
 constexpr uint32_t MENU_TIMEOUT_MS = 30000;
@@ -34,7 +34,7 @@ constexpr uint32_t STUCK_BUTTON_MS = 10000;   // sleep anyway if a button stays 
 constexpr uint32_t NOTICE_MS = 5000;          // how long "logged" stays on screen
 constexpr uint32_t SETUP_MS = 5 * 60 * 1000;  // a tag with no WiFi details waits this long for them
 constexpr int REPEAT_SECONDS = 60;            // the same button again this soon is not a new event
-constexpr int BUTTONS[] = {PIN_FED, PIN_MAINTENANCE, PIN_UP, PIN_DOWN, PIN_SELECT};
+constexpr int BUTTONS[] = {PIN_FED, PIN_HANDLED, PIN_UP, PIN_DOWN, PIN_SELECT};
 // Outages are usually short, so retry each minute at first, then every 15 minutes.
 constexpr uint32_t QUICK_RETRIES = 5, QUICK_RETRY_SECONDS = 60, RETRY_SECONDS = 15 * 60;
 constexpr size_t MAX_QUEUE = 40;
@@ -50,7 +50,7 @@ struct State {
   int64_t lastFed;
   int64_t lastRefused;
   int64_t lastCare;
-  char lastCareType[8];  // clean, spot, water or shed
+  char lastCareType[8];  // clean, spot, water, shed or handled
   bool canRevert;  // the ones below are from before the last press, for showing an undo at once
   int64_t previousFed;
   int64_t previousRefused;
@@ -87,7 +87,8 @@ constexpr Kind KINDS[] = {{"fed", "Undo fed", "Feeding logged"},
                           {"clean", "Undo clean", "Full clean logged"},
                           {"spot", "Undo spot", "Spot clean logged"},
                           {"water", "Undo water", "Water bowl logged"},
-                          {"shed", "Undo shed", "Shed logged"}};
+                          {"shed", "Undo shed", "Shed logged"},
+                          {"handled", "Undo handled", "Handling logged"}};
 
 State state;
 Event queue[MAX_QUEUE];
@@ -519,8 +520,8 @@ struct Counter {
   int pin;
   volatile uint32_t presses, lastChange;
 };
-enum { FED, MAINTENANCE, UP, DOWN, SELECT, BUTTON_COUNT };
-Counter counters[BUTTON_COUNT] = {{PIN_FED}, {PIN_MAINTENANCE}, {PIN_UP}, {PIN_DOWN}, {PIN_SELECT}};
+enum { FEED, HANDLE, UP, DOWN, SELECT, BUTTON_COUNT };
+Counter counters[BUTTON_COUNT] = {{PIN_FED}, {PIN_HANDLED}, {PIN_UP}, {PIN_DOWN}, {PIN_SELECT}};
 
 void IRAM_ATTR onChange(void *arg) {
   Counter *c = static_cast<Counter *>(arg);
@@ -595,9 +596,9 @@ bool undoLabel(char *out, size_t size) {
 }
 
 void openMenu() {
-  enum { UNDO, REFUSED, SHED, SPOT_CLEAN, WATER_BOWL, CHECK_IN, TAG_INFO };
+  enum { UNDO, REFUSED, SHED, FULL_CLEAN, SPOT_CLEAN, WATER_BOWL, CHECK_IN, TAG_INFO };
   char undo[40];
-  const char *const LABELS[] = {undo, "Refused food", "Shed", "Spot clean", "Water bowl", "Check in now", "Tag info"};
+  const char *const LABELS[] = {undo, "Refused food", "Shed", "Full clean", "Spot clean", "Water bowl", "Check in now", "Tag info"};
   const char *ALL[TAG_INFO + 1];
   int actions[TAG_INFO + 1];
   size_t count = 0;
@@ -614,7 +615,7 @@ void openMenu() {
   noticeAt = 0;
   for (uint32_t last = millis(); action < 0 && millis() - last < MENU_TIMEOUT_MS; delay(10)) {
     const int move = (int)take(DOWN) - (int)take(UP);
-    const bool select = take(SELECT), back = take(MAINTENANCE);
+    const bool select = take(SELECT), back = take(HANDLE);
     if (!move && !select && !back) continue;
     if (info) {
       if (!back && !select) continue;
@@ -631,10 +632,10 @@ void openMenu() {
     last = millis();
   }
   Serial.printf("menu: closed, action %d\n", action);
-  // Without this, the press that closed the menu could count as maintenance.
+  // Without this, the press that closed the menu could count as handling.
   waitForRelease();
-  const char *type = action == REFUSED ? "refused" : action == SHED ? "shed" : action == SPOT_CLEAN ? "spot"
-                     : action == WATER_BOWL ? "water" : nullptr;
+  const char *type = action == REFUSED ? "refused" : action == SHED ? "shed" : action == FULL_CLEAN ? "clean"
+                     : action == SPOT_CLEAN ? "spot" : action == WATER_BOWL ? "water" : nullptr;
   if (action == UNDO) record("undo");
   if (type) record(type);
   if (action >= 0) startSync(true);
@@ -655,19 +656,19 @@ bool isRepeat(const char *type, int64_t last) {
 // Handles waiting presses, saving each before anything slow happens. Returns true if there were any.
 bool handleButtons() {
   if (!wifi.ssid[0]) return false;  // nothing works until the Pi has set it up
-  if (take(FED)) {
+  if (take(FEED)) {
     if (state.assigned && isRepeat("fed", state.lastFed)) return true;
     if (state.assigned) record("fed");
     startSync(true);
     render();
     return true;
   }
-  if (take(MAINTENANCE)) {
-    const bool full = !strcmp(state.lastCareType, "clean");
-    if (state.assigned && full && isRepeat("clean", state.lastCare)) return true;
-    if (state.assigned) record("clean");
+  if (take(HANDLE)) {
+    const bool same = !strcmp(state.lastCareType, "handled");
+    if (state.assigned && same && isRepeat("handled", state.lastCare)) return true;
+    if (state.assigned) record("handled");
     startSync(true);
-    if (state.assigned) showLogged("clean");
+    if (state.assigned) showLogged("handled");
     else render();
     return true;
   }
@@ -715,13 +716,13 @@ void preview() {
   showMessage("Can't connect", "Check the WiFi and the Pi.", "Trying again soon.");
   showMessage("New tag", "Plug it into the Pi by USB,", "then open Settings > Tags", "on the web page.");
   showMessage("Spot clean logged", "Sir Reginald Fluffington the Third, Esq.", "Wed Dec 30, 12:50 AM", "Undo is in the menu.");
-  static const char *const items[] = {"Undo refused, 12:50 AM", "Refused food", "Shed", "Spot clean", "Water bowl", "Check in now", "Tag info"};
-  showMenu(items, 7, 0);
-  showMenu(items, 7, 5);
+  static const char *const items[] = {"Undo refused, 12:50 AM", "Refused food", "Shed", "Full clean", "Spot clean", "Water bowl", "Check in now", "Tag info"};
+  showMenu(items, 8, 0);
+  showMenu(items, 8, 6);
   lastSync = refused;
   signalDbm = -48;
   showTagInfo();
-  showMenu(items, 7, 6);
+  showMenu(items, 8, 7);
   showAnimal({"Noodle", false, fed, 0, fed + 7 * 86400, true, nullptr});
   // The board's own pull-ups should beat the chip's weak pull-down on every button.
   for (int pin : BUTTONS) {

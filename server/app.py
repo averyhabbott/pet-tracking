@@ -186,7 +186,7 @@ def entry_form(kind: str, tz, keep: int) -> tuple[int, dict]:
         values["detail"] = request.form.get("detail", "")
         if values["detail"] not in care.TYPES[kind]:
             abort(400, "Choose a type from the list.")
-    elif not values["notes"]:
+    elif kind == "note" and not values["notes"]:
         abort(400, "Write a note first.")
     return at, values
 

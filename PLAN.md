@@ -29,7 +29,7 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
 - `preview_213` and `preview_42` builds print sample screens over USB for checking layouts.
 
 **Tag API:** one call, `POST /api/tag/sync`, registers the tag, checks in and sends queued presses.
-- Request: `mac`, `board`, `width`, `height`, `firmware`, `events: [{id, type, animal_id, at}]`. `type` is `fed`, `refused`, `clean` (full clean), `spot`, `water`, `shed` (good shed) or `undo`; `at` is UTC epoch seconds, or null for "now".
+- Request: `mac`, `board`, `width`, `height`, `firmware`, `events: [{id, type, animal_id, at}]`. `type` is `fed`, `refused`, `clean` (full clean), `spot`, `water`, `shed` (good shed), `handled` or `undo`; `at` is UTC epoch seconds, or null for "now".
 - An `undo` names its entry with `undo_id` (the event `id`, if it was still queued) or `undo_type` and `undo_at`. The server removes that entry or nothing, so an undo can't hit an older feeding if the entry was already undone on the web page. Without these it removes the latest feeding or refusal.
 - Each event `id` must be unique per tag forever (also across reboots). Resending the same `id` is safe.
 - `animal_id` is the animal the tag was showing when pressed, so queued presses survive a reassignment.
@@ -48,14 +48,14 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
 - **Due date:** the date of the last feeding plus N days. Daily feeders use N = 1.
 - **5:00 AM flip:** on or after the due date, the display shows HUNGRY at 5:00 AM, unless a feeding was already logged that day.
   - Purpose: no false HUNGRY at 1 AM bedtime, and a 4 AM feeding skips that day's flip.
-- **Buttons:** the same on every tag (Avery, 2026-12-27). Menu = FED, Exit = MAINTENANCE, wheel = menu.
-  - **FED:** logs a feeding.
-  - **MAINTENANCE:** logs a full clean, which resets the cleaning reminder.
-  - **Wheel (turn or press):** opens a menu with undo, refused food, shed (logged as a good shed), spot clean, water bowl, check in now and tag info. A refusal doesn't change the due date (option C).
+- **Buttons:** the same on every tag (Avery, 2026-12-27). Menu = FEED, Exit = HANDLE, wheel = menu.
+  - **FEED:** logs a feeding. Buttons name the action (Feed, Handle); FED and "Handled" are what gets recorded (Avery, 2026-12-27).
+  - **HANDLE:** logs that the animal was handled (replaced MAINTENANCE, Avery, 2026-12-27).
+  - **Wheel (turn or press):** opens a menu with undo, refused food, shed (logged as a good shed), full clean (resets the cleaning reminder), spot clean, water bowl, check in now and tag info. A refusal doesn't change the due date (option C).
   - The main screen doesn't show care entries, so those and refusals show a "logged" screen for 5 seconds. Undo names the entry it will remove ("Undo fed, 9:12 PM"). There is no long press: undo is only in the menu, where it's visible. Turn to move, press to select, Exit to go back. It closes after 30 s.
 
 ## Display content
-- **Button labels:** drawn on the right edge beside the real buttons: FED at the top, a wheel symbol in the middle, MAINTENANCE at the bottom. NOT SENT and OFFLINE show at the bottom left.
+- **Button labels:** drawn on the right edge beside the real buttons: FEED at the top, a wheel symbol in the middle, HANDLE at the bottom. NOT SENT and OFFLINE show at the bottom left.
 - **FED:** animal name; "FED"; date and time of the feeding; "Due:" date (hidden for daily feeders).
 - **HUNGRY:** animal name; "HUNGRY"; last fed date and time; last refused date and time if it's newer than the last feeding.
 
@@ -121,7 +121,7 @@ Schematics, manuals and example code. Vendor PDFs are kept locally in `CrowPanel
 
 ## Build order
 1. Pi server: database, tag API, dashboard and settings web page. Done: installed and running on the Pi (2026-12-26).
-2. Tag firmware: display driver, buttons, WiFi, sleep/wake. Written and flashed to both boards (2026-12-26); the 4.2" has had 1.4.0 since 2026-12-27. Real presses of FED, REFUSED and undo work. Tests put off for now: a press while the Pi is offline, the 5:00 AM change to HUNGRY, and the server starting after a Pi reboot.
+2. Tag firmware: display driver, buttons, WiFi, sleep/wake. Written and flashed to both boards (2026-12-26); the 4.2" has had 1.4.0 since 2026-12-27. Real presses of FED, REFUSED and undo work. Tests put off for now: a press while the Pi is offline, the 5:00 AM change to HUNGRY, and the server starting after a Pi reboot. 1.5.0 has the FEED and HANDLE buttons and moves full clean to the menu; it is written but not on the tag yet, because more layout changes are coming first (Avery, 2026-12-27).
 3. Bring up the first tags on USB. Done (2026-12-26).
 4. Battery validation: polarity, sleep current, low-battery cutoff.
 5. Order the remaining tags, all 4.2". Buy them all in one batch to avoid hardware variation.
@@ -165,12 +165,12 @@ Modeled on SnekLog's collection page, always dark. On the Pi since 2026-12-27. A
   - The heads-up (blue) is cleared on its own and doesn't move the due date. From the due date it's red until it's completed or skipped; both go in the history and start the next round from that day. It can be completed early but not skipped early.
   - Several animals get a reminder each, so their dates stay separate. These replaced the short-lived list of maintenance jobs.
   - Only the first due date is stored (`reminders` table). Later ones are worked out from the latest entry in `reminder_log`, so removing a mistaken entry from the history puts the reminder back.
-- **Home:** one tile per animal with photo, sex, weight, name, full name and morph, status, last fed and due date. Hungry animals first. Four across on a PC, two on a phone. Only Fed is on the tile; Refused and Undo are on the animal's page.
+- **Home:** one tile per animal with photo, sex, weight, name, full name and morph, status, last fed and due date. Hungry animals first. Four across on a PC, two on a phone. Only Feed is on the tile; Refused and Undo are on the animal's page.
   - Tiles also show cleaning and weighing when they're due, and pre-shed or in shed. The Feeding list page (opened from the Feeding panel's header) groups what's due by food and logs several animals at once.
-- **Animal page:** facts, a status card each for feeding, full clean, weight and shed, Fed/Refused/Undo with the usual meal, live camera, sensors, a timeline, a weight chart, custom reminders and history.
+- **Animal page:** facts, a status card each for feeding, full clean, weight, shed and handling, Feed/Refused/Undo with the usual meal, live camera, sensors, a timeline, a weight chart, custom reminders and history.
 - **Records:** a month calendar (logged, due, overdue, and likely repeats) the full history with filters, and custom reminders.
-- **Care records:** cleaning, weights, sheds and notes are in the `care` table; feedings stay in `events`, and an undo from a tag names the exact entry it removes. Any entry can be added, edited or removed with a date and time. Only a "Full clean" resets the cleaning reminder. Cleaning is now called Maintenance (Avery, 2026-12-27).
-- **Usual meal:** each animal has one, and Fed on a tag or the web page logs it.
+- **Care records:** cleaning, weights, sheds, handling and notes are in the `care` table; feedings stay in `events`, and an undo from a tag names the exact entry it removes. Any entry can be added, edited or removed with a date and time. Only a "Full clean" resets the cleaning reminder. Cleaning is now called Maintenance (Avery, 2026-12-27). Handling has no reminder. SnekLog had none logged, so none was imported.
+- **Usual meal:** each animal has one, and Feed on a tag or the web page logs it.
 - **Left out of SnekLog's features:** clutches, reports and cage cards, shopping list, medications (Avery, 2026-12-27: leave alone for now; a Health reminder covers simple cases).
 - **Webcams:** every camera live and muted; tap one for high quality. go2rtc serves the player (`server/video/embed.html`), which the dashboard shows in a frame. A browser set to block all autoplay, muted video included, shows "No video from this camera"; allow autoplay for the site (found in Firefox, 2026-12-27).
 - **Environment:** each animal has named temperature and humidity ranges (Bask, Enclosure, Hide and so on), kept in its settings. A sensor is assigned to an animal, then to one of that animal's ranges, and is checked against it. No range means no warnings (Avery, 2026-12-27). Outlets only show their state until we know what the Govee models allow.

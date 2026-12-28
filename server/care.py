@@ -13,7 +13,8 @@ from feeding import span
 
 # How each kind reads once logged, and the group that sets its icon and color.
 KINDS = {"fed": ("Fed", "feed"), "refused": ("Refused food", "feed"), "shed": ("Shed", "shed"),
-         "clean": ("Maintenance", "clean"), "weight": ("Weighed", "weight"), "note": ("Note", "note")}
+         "clean": ("Maintenance", "clean"), "weight": ("Weighed", "weight"), "handled": ("Handled", "handled"),
+         "note": ("Note", "note")}
 ALL_KINDS = {**KINDS, **reminders.KINDS}  # a reminder is logged from its own page, not the log form
 FULL_CLEAN = "Full clean"  # the only maintenance that resets the reminder
 # Before a shed. The animal stays in the stage, and isn't handled, until a finished shed is logged.
@@ -139,7 +140,7 @@ def next_stage(con, animal_id: int | None) -> str:
 
 
 def tasks(con, animal, now: int, flip, tz) -> list[dict]:
-    """Feeding, cleaning and weighing reminders, then the last shed."""
+    """Feeding, cleaning and weighing reminders, then the last shed and handling."""
     def last(kind, detail=None):
         at = con.execute("SELECT MAX(at) FROM care WHERE animal_id = ? AND kind = ? AND (? IS NULL OR detail = ?)",
                          (animal["id"], kind, detail, detail)).fetchone()[0]
@@ -156,10 +157,12 @@ def tasks(con, animal, now: int, flip, tz) -> list[dict]:
     if stage := shedding(con, animal["id"]):
         task["stage"], task["day"] = stage[0], (today - feeding.local(stage[1], tz).date()).days + 1
         task["text"] = f"{stage[0]}, day {task['day']}"
+    handled = reminder("handled", "Handled", held := last("handled"), None, today)
+    handled["text"] = ago((today - held).days) if held else "None logged"
     return [reminder("fed", "Feeding", feeding.local(fed, tz).date() if fed else None, animal["interval_days"],
                      today, ready=hungry),
             reminder("clean", "Full clean", last("clean", FULL_CLEAN), animal["clean_days"], today),
-            reminder("weight", "Weight", last("weight"), animal["weigh_days"], today), task]
+            reminder("weight", "Weight", last("weight"), animal["weigh_days"], today), task, handled]
 
 
 def needs(task: dict) -> bool:
@@ -174,6 +177,8 @@ def due_lists(con, animals, now: int, flip, tz) -> list[dict]:
     by_kind = {p["kind"]: p for p in panels}
     for animal in animals:
         for t in tasks(con, animal, now, flip, tz):
+            if t["kind"] not in by_kind:
+                continue
             p, row = by_kind[t["kind"]], {"animal": animal, "late": t["state"] == "overdue"}
             if t["kind"] == "shed":
                 if "stage" in t:
@@ -280,7 +285,7 @@ def charts(items: list[dict], now: int, months: int | None, tz) -> dict:
     for e in shown:
         e["dot"] = 9 + round(7 * (e["grams"] or 0) / heaviest) if e["group"] == "feed" and heaviest else 10
     rows = [{"group": g, "label": label, "marks": [e for e in shown if e["group"] == g]}
-            for g, label in (("feed", "Feeding"), ("shed", "Shed"), ("clean", "Maintenance"), ("weight", "Weight"))]
+            for g, label in (("feed", "Feeding"), ("shed", "Shed"), ("clean", "Maintenance"), ("weight", "Weight"), ("handled", "Handled"))]
     weights = [e for e in reversed(shown) if e["kind"] == "weight"]
     growth = None
     if len(weights) >= 2:

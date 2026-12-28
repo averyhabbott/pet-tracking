@@ -12,7 +12,7 @@
 {{ text('Lives in', 'enclosure', 80) }}
 <h2>Feeding</h2>
 <label>Feed every (days) <input name="interval_days" type="number" min="1" max="365" required value="{{ animal.interval_days if animal else 1 }}"></label>
-<p class="soft">Usual meal, logged when you press Fed here or on a tag:</p>
+<p class="soft">Usual meal, logged when you press Feed here or on a tag:</p>
 {{ ui.meal_inputs(animal) }}
 <h2>Reminders</h2>
 <p class="soft">Leave blank for no reminder.</p>

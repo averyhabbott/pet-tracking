@@ -179,6 +179,16 @@ class Web(unittest.TestCase):
         self.assertIsNone(self.sync(by_time)["animal"]["last_care"])
         self.assertEqual(self.sync(dict(by_time, id="5"))["results"][0]["result"], "nothing_to_undo")
 
+    def test_handling(self):
+        self.add()
+        self.assertEqual(self.sync(self.press("1", "handled", self.now))["results"][0]["result"], "ok")
+        self.assertEqual(self.log("handled", "2025-12-29T12:00"), 302)  # needs no note
+        page = self.c.get("/animals/1").text
+        self.assertIn("<small>Handled</small><b>Today</b>", page)
+        undo = dict(self.press("2", "undo", self.now), undo_id="1", undo_type="handled", undo_at=self.now)
+        self.assertEqual(self.sync(undo)["results"][0]["result"], "ok")
+        self.assertIn("<small>Handled</small><b>3d ago</b>", self.c.get("/animals/1").text)
+
     def test_bad_tag_input(self):
         self.add()
         r = self.sync(self.press("1", "dance"), self.press("2", "fed", animal=99), self.press("3", ["x"]), "junk")
@@ -690,6 +700,28 @@ class Upgrade(unittest.TestCase):
                 page = server.create_app(path).test_client().get("/")
                 self.assertIn(b"Noodle", page.data)
                 self.assertEqual(server.create_app(path).test_client().get("/animals/1").status_code, 200)
+
+    def test_care_accepts_new_kinds_after_the_upgrade(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            path = os.path.join(tmp, "old.db")
+            schema = db.SCHEMA.replace("kind TEXT NOT NULL, -- one of care.KINDS",
+                                       "kind TEXT NOT NULL CHECK (kind IN ('clean', 'weight', 'shed', 'note')),")
+            con = sqlite3.connect(path)
+            con.executescript(schema)
+            con.execute("INSERT INTO animals (name, interval_days) VALUES ('Noodle', 7)")
+            con.execute("INSERT INTO care (id, animal_id, kind, at, detail) VALUES (5, 1, 'clean', 1000, 'Full clean')")
+            con.execute("INSERT INTO presses VALUES ('press', 5)")
+            con.commit()
+            con.close()
+            for _ in range(2):
+                db.init(path)
+            con = db.connect(path)
+            self.assertEqual(tuple(con.execute("SELECT id, kind, detail FROM care").fetchone()), (5, "clean", "Full clean"))
+            self.assertEqual(con.execute("SELECT care_id FROM presses").fetchone()[0], 5)
+            con.execute("INSERT INTO care (animal_id, kind, at) VALUES (1, 'handled', 2000)")
+            con.execute("DELETE FROM care WHERE id = 5")
+            self.assertIsNone(con.execute("SELECT care_id FROM presses").fetchone()[0])
+            con.close()
 
     def test_single_ranges_become_named_ones(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:

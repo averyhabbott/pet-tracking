@@ -3,7 +3,7 @@
 #include <cstdint>
 
 constexpr int PIN_FED = 2;          // Menu button
-constexpr int PIN_MAINTENANCE = 1;  // Exit button
+constexpr int PIN_HANDLED = 1;      // Exit button
 constexpr int PIN_UP = 6, PIN_DOWN = 4, PIN_SELECT = 5;  // Rotary wheel
 constexpr int PIN_SCK = 12, PIN_MOSI = 11, PIN_EPD_POWER = 7;
 

@@ -1,4 +1,5 @@
 """SQLite storage. All times are UTC epoch seconds."""
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -35,7 +36,7 @@ CREATE INDEX IF NOT EXISTS events_by_animal ON events (animal_id, type, at);
 CREATE TABLE IF NOT EXISTS care (
     id INTEGER PRIMARY KEY,
     animal_id INTEGER NOT NULL REFERENCES animals(id),
-    kind TEXT NOT NULL CHECK (kind IN ('clean', 'weight', 'shed', 'note')),
+    kind TEXT NOT NULL, -- one of care.KINDS
     at INTEGER NOT NULL,
     detail TEXT NOT NULL DEFAULT '',
     grams REAL,
@@ -132,7 +133,7 @@ NEW_COLUMNS = {"events": {**MEAL, "notes": "TEXT NOT NULL DEFAULT ''"},
 }}
 # What a tag calls each care entry, and the kind and detail it is logged as.
 TAG_CARE = {"clean": ("clean", "Full clean"), "spot": ("clean", "Spot clean"), "water": ("clean", "Water bowl"),
-            "shed": ("shed", "Good shed")}
+            "shed": ("shed", "Good shed"), "handled": ("handled", "")}
 DEFAULTS = {"timezone": "America/Chicago", "flip_time": "05:00", "check_in_minutes": "15"}
 
 
@@ -153,6 +154,14 @@ def init(path: str) -> None:
             if name not in have:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS sensor_address ON sensors (address)")
+    old = con.execute("SELECT sql FROM sqlite_master WHERE name = 'care'").fetchone()[0]
+    if "CHECK (kind" in old:
+        # The table used to list the kinds it allowed. SQLite can only drop that by copying the table.
+        new = re.sub(r" CHECK \(kind IN \([^)]*\)\)", "", old).replace("TABLE care", "TABLE care_new", 1)
+        con.commit()
+        con.executescript(f"""PRAGMA foreign_keys = OFF; BEGIN; {new};
+            INSERT INTO care_new SELECT * FROM care; DROP TABLE care; ALTER TABLE care_new RENAME TO care;
+            CREATE INDEX care_by_animal ON care (animal_id, kind, at); COMMIT; PRAGMA foreign_keys = ON;""")
     animals = {r["name"] for r in con.execute("PRAGMA table_info(animals)")}
     if "two_buttons" in animals:  # every tag has the same buttons now
         con.execute("ALTER TABLE animals DROP COLUMN two_buttons")

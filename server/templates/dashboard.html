@@ -18,7 +18,7 @@
 {% if a.chips or a.stage %}<p class="chips">{% if a.stage %}<a class="chip shed" href="{{ ui.log_url('shed', a.id) }}">{{ ui.icon('shedding') }}{{ a.stage }}</a>{% endif %}{% for t in a.chips %}<a class="chip {{ t.group }}" href="{{ ui.log_url(t.kind, a.id) }}">{{ ui.icon(t.group) }}{{ 'Clean' if t.kind == 'clean' else 'Weigh' }}{% if t.state == 'overdue' %}: {{ t.text }}{% endif %}</a>{% endfor %}</p>{% endif %}
 </div>
 <form method="post" action="{{ url_for('log_event', animal_id=a.id) }}">
-<button name="type" value="fed"{% if a.status == 'HUNGRY' %} class="primary"{% endif %} aria-label="Log a feeding for {{ a.name }}">Fed</button>
+<button name="type" value="fed"{% if a.status == 'HUNGRY' %} class="primary"{% endif %} aria-label="Log a feeding for {{ a.name }}">Feed</button>
 </form>
 </div>
 </section>

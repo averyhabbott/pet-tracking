@@ -140,9 +140,9 @@ void showAnimal(const AnimalView &v, bool quick) {
   constexpr int BAND_W = SCREEN_W - WHEEL_W - 4;
   menuOpen = false;
   begin();
-  buttonLabel("FED", TOP_BUTTON_Y);
+  buttonLabel("FEED", TOP_BUTTON_Y);
   wheelLabel(false);
-  buttonLabel("MAINTENANCE", BOTTOM_BUTTON_Y);
+  buttonLabel("HANDLE", BOTTOM_BUTTON_Y);
 
   const int nameW = SCREEN_W - 2 * MARGIN - (SMALL ? 54 : 88);
   if (v.badge) {
@@ -191,7 +191,7 @@ void showMessage(const char *title, const char *line1, const char *line2, const 
 }
 
 void showMenu(const char *const *items, size_t count, size_t selected) {
-  constexpr int ROW = SMALL ? 17 : 40, TOP = SMALL ? 1 : 10, W = SCREEN_W - WHEEL_W - 8;
+  constexpr int ROW = SMALL ? 15 : 36, TOP = SMALL ? 1 : 6, W = SCREEN_W - WHEEL_W - 8;
   constexpr int BESIDE_BACK = SCREEN_W - (SMALL ? 76 : 124);  // the last rows sit beside the BACK label
   const GFXfont *f = SMALL ? &FreeSansBold9pt7b : &FreeSansBold12pt7b;
   begin();
