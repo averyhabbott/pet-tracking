@@ -16,20 +16,21 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body data-reload="{% block refresh %}{% endblock %}">
+{% set in_reminders = ['reminders_page', 'add_reminder', 'reminder_page', 'edit_reminder'] %}
 {% set in_settings = ['settings', 'animals', 'tags', 'add_tag', 'camera_settings', 'sensor_settings', 'find_sensor', 'add_sensor'] %}
 <header class="top">
 <nav>
 {% for ep, label, symbol, pages in [
-  ('dashboard', 'Home', 'home', ['dashboard', 'feeding_list', 'maintenance']), ('calendar', 'Records', 'records', ['calendar', 'history']),
+  ('dashboard', 'Home', 'home', ['dashboard', 'feeding_list', 'maintenance']), ('calendar', 'Records', 'records', ['calendar', 'history'] + in_reminders),
   ('webcams', 'Webcams', 'camera', ['webcams', 'webcam']), ('environment_page', 'Environment', 'environment', ['environment_page', 'sensor_page']),
   ('settings', 'Settings', 'settings', in_settings)] %}
 <a href="{{ url_for(ep) }}"{% if request.endpoint in pages %} aria-current="{{ 'page' if request.endpoint == ep else 'true' }}"{% endif %}>{{ ui.icon(symbol) }}{{ label }}</a>
 {% endfor %}
 </nav>
-{% set panels, bulk = due_lists(), {'fed': 'feeding_list', 'clean': 'maintenance'} %}
+{% set panels, bulk = due_lists(), {'fed': 'feeding_list', 'clean': 'maintenance', 'reminder': 'reminders_page'} %}
 <div class="due-icons">
 {% for p in panels %}
-<button type="button" class="{{ p.group }}{% if not p.count %} none{% endif %}" popovertarget="due-{{ p.kind }}" title="{{ p.title }}" aria-label="{{ p.title }}: {{ p.count or 'none' }}{% if p.kind != 'shed' %} due{% endif %}">{{ ui.icon('shedding' if p.kind == 'shed' else p.group) }}{% if p.count %}<span class="due-count{% if p.overdue %} over{% endif %}">{{ p.count }}</span>{% endif %}</button>
+<button type="button" class="{{ p.group }}{% if not p.count %} none{% endif %}" popovertarget="due-{{ p.kind }}" title="{{ p.title }}" aria-label="{{ p.title }}: {{ p.count or 'none' }}{% if p.kind not in ('shed', 'reminder') %} due{% endif %}">{{ ui.icon('shedding' if p.kind == 'shed' else p.group) }}{% if p.count %}<span class="due-count{% if p.overdue %} over{% endif %}">{{ p.count }}</span>{% endif %}</button>
 {% endfor %}
 <a class="plus" href="{{ url_for('log', kind='fed') }}" title="Log something" aria-label="Log something"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></a>
 </div>
@@ -37,10 +38,15 @@
 {% for p in panels %}
 <section class="due-panel" id="due-{{ p.kind }}" popover aria-labelledby="due-{{ p.kind }}-title">
 <header><span class="mark {{ p.group }}">{{ ui.icon('shedding' if p.kind == 'shed' else p.group) }}</span>
-<div><h2 id="due-{{ p.kind }}-title">{% if p.kind in bulk %}<a href="{{ url_for(bulk[p.kind]) }}">{{ p.title }}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></a>{% else %}{{ p.title }}{% endif %}</h2><p>{% if p.count %}{{ p.count }} animal{{ '' if p.count == 1 else 's' }}{% elif p.kind == 'shed' %}Nobody is in shed{% else %}Nothing due by tomorrow{% endif %}</p></div>
+<div><h2 id="due-{{ p.kind }}-title">{% if p.kind in bulk %}<a href="{{ url_for(bulk[p.kind]) }}">{{ p.title }}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></a>{% else %}{{ p.title }}{% endif %}</h2><p>{% if p.count %}{{ p.count }} {{ 'reminder' if p.kind == 'reminder' else 'animal' }}{{ '' if p.count == 1 else 's' }}{% elif p.kind == 'reminder' %}Nothing needs you right now{% elif p.kind == 'shed' %}Nobody is in shed{% else %}Nothing due by tomorrow{% endif %}</p></div>
 <button type="button" class="quiet" popovertarget="due-{{ p.kind }}" popovertargetaction="hide" aria-label="Close"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
 {% if p.rows %}<ul>
-{% for r in p.rows %}
+{% for r in p.rows if p.kind == 'reminder' %}
+<li><a href="{{ url_for('reminder_page', reminder_id=r.id) }}">{% if r.animal_id %}{{ ui.thumb(r.photo, r.who) }}{% else %}<span class="mark reminder">{{ ui.icon(r.icon) }}</span>{% endif %}
+<span class="who"><b>{{ r.title }}</b><span>{{ r.who }}</span></span>
+<span class="when {{ 'info' if r.state == 'soon' else 'late' }}">{{ r.text }}</span></a></li>
+{% endfor %}
+{% for r in p.rows if p.kind != 'reminder' %}
 <li><a href="{{ ui.log_url(p.kind, r.animal.id) }}">{{ ui.thumb(r.animal.photo, r.animal.name) }}
 <span class="who"><b>{{ r.animal.name }}</b>{% if r.animal.full_name and r.animal.full_name != r.animal.name %}<span>{{ r.animal.full_name }}</span>{% endif %}</span>
 <span class="when{% if r.late %} late{% endif %}">{{ r.text }}</span></a></li>
@@ -53,7 +59,7 @@
 {% macro subnav(items) %}<div class="subnav">{% for ep, label in items %}
 <a href="{{ url_for(ep) }}"{% if request.endpoint == ep %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</div>{% endmacro %}
 {% if request.endpoint in in_settings %}{{ subnav([('settings', 'General'), ('animals', 'Animals'), ('tags', 'Tags'), ('camera_settings', 'Cameras'), ('sensor_settings', 'Sensors')]) }}
-{% elif request.endpoint in ['calendar', 'history'] %}{{ subnav([('calendar', 'Calendar'), ('history', 'History')]) }}{% endif %}
+{% elif request.endpoint in ['calendar', 'history'] + in_reminders %}{{ subnav([('calendar', 'Calendar'), ('history', 'History'), ('reminders_page', 'Custom Reminders')]) }}{% endif %}
 {% for m in get_flashed_messages() %}<p class="notice" role="status">{{ m }}</p>{% endfor %}
 {% block body %}{% endblock %}
 </main>

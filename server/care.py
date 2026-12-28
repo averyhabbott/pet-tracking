@@ -8,10 +8,13 @@ from itertools import groupby
 
 import db
 import feeding
+import reminders
+from feeding import span
 
 # How each kind reads once logged, and the group that sets its icon and color.
 KINDS = {"fed": ("Fed", "feed"), "refused": ("Refused food", "feed"), "shed": ("Shed", "shed"),
          "clean": ("Maintenance", "clean"), "weight": ("Weighed", "weight"), "note": ("Note", "note")}
+ALL_KINDS = {**KINDS, **reminders.KINDS}  # a reminder is logged from its own page, not the log form
 FULL_CLEAN = "Full clean"  # the only maintenance that resets the reminder
 # Before a shed. The animal stays in the stage, and isn't handled, until a finished shed is logged.
 SHED_STAGES = {"Pre-shed": "Dull skin, pink belly, behavior change", "In shed": "Eyes blue, the shed is under way"}
@@ -25,17 +28,15 @@ SELECT * FROM (
   SELECT 'feeding' AS src, id, animal_id, type AS kind, at, food AS detail, food_size AS size,
          food_count AS count, food_grams AS grams, notes, source FROM events WHERE undone_at IS NULL
   UNION ALL
-  SELECT 'care', id, animal_id, kind, at, detail, '', NULL, grams, notes, 'web' FROM care) e
-JOIN (SELECT id AS aid, name AS animal, photo FROM animals) a ON a.aid = e.animal_id
+  SELECT 'care', id, animal_id, kind, at, detail, '', NULL, grams, notes, 'web' FROM care
+  UNION ALL
+  SELECT 'reminder', id, animal_id, 'reminder:' || category, at, title, action, NULL, NULL, notes, 'web' FROM reminder_log) e
+LEFT JOIN (SELECT id AS aid, name AS animal, photo FROM animals) a ON a.aid = e.animal_id
 """
 
 
 def ago(days: int) -> str:
     return "today" if days <= 0 else "yesterday" if days == 1 else f"{span(days)} ago"
-
-
-def span(days: int) -> str:
-    return f"{days}d" if days < 60 else f"{days // 30}mo" if days < 730 else f"{days // 365}y"
 
 
 def grams(value: float) -> str:
@@ -50,13 +51,18 @@ def meal(food: str, size: str, count: int | None, weight: float | None) -> tuple
 
 def entry(row, tz) -> dict:
     e = dict(row)
-    label, e["group"] = KINDS[e["kind"]]
+    label, e["group"] = ALL_KINDS[e["kind"]]
+    e["icon"] = e["group"]
+    e["animal"] = e["animal"] or reminders.GENERAL
     when = feeding.local(e["at"], tz)
     e["date"], e["time"] = when.date(), f"{when.hour % 12 or 12}:{when:%M} {'AM' if when.hour < 12 else 'PM'}"
     e["title"], e["extra"] = label, ""
     if e["group"] == "feed":
         food, e["extra"] = meal(e["detail"], e["size"], e["count"], e["grams"])
         e["title"] = f"Refused {food}" if e["kind"] == "refused" and food else food or label
+    elif e["group"] == "reminder":
+        e["title"] = f"Skipped: {e['detail']}" if e["size"] == "skipped" else e["detail"]
+        e["icon"] = reminders.CATEGORIES[e["kind"].partition(":")[2]]
     elif e["kind"] == "weight":
         e["title"] = grams(e["grams"])
     elif e["detail"]:
@@ -94,8 +100,8 @@ def by_day(items: list[dict]) -> list[dict]:
             else:
                 names = list(dict.fromkeys(e["animal"] for e in run))
                 rows.append({"items": run, "kind": kind, "group": run[0]["group"], "time": run[0]["time"],
-                             "title": f"{KINDS[kind][0]} \u00b7 {len(names)} animal{'' if len(names) == 1 else 's'}"
-                             if len(names) > 1 else f"{KINDS[kind][0]} \u00b7 {len(run)} times",
+                             "title": f"{ALL_KINDS[kind][0]} \u00b7 {len(names)} animal{'' if len(names) == 1 else 's'}"
+                             if len(names) > 1 else f"{ALL_KINDS[kind][0]} \u00b7 {len(run)} times",
                              "names": ", ".join(names)})
         days.append({"date": day, "text": feeding.format_date(day), "count": len(group), "rows": rows})
     return days
@@ -186,7 +192,7 @@ def midnight(day: date, tz) -> int:
     return int(datetime.combine(day, datetime.min.time(), tz).timestamp())
 
 
-def calendar(con, first: date, today: date, animals: list, tz) -> list[list[dict]]:
+def calendar(con, first: date, today: date, animals: list, tz, reminding=()) -> list[list[dict]]:
     """Weeks (Sunday first) covering first's month. animals is [(row, tasks), ...].
 
     Past days hold what was logged. Later days hold what is due next, then the repeats
@@ -223,23 +229,27 @@ def calendar(con, first: date, today: date, animals: list, tz) -> list[list[dict
                                               "animal": animal["name"], "animal_id": animal["id"],
                                               "photo": animal["photo"], "label": "Birthday",
                                               "text": f"turns {year - born.year}"})
+    for day, plan in reminders.plans(reminding, today, end):
+        planned[day].append(plan)
     order = {"overdue": 0, "due": 1, "birthday": 2, "likely": 3}
     days = []
     for i in range((end - start).days):
         day = start + timedelta(days=i)
-        plans = sorted(planned[day], key=lambda p: (order[p["state"]], list(KINDS).index(p["kind"]) if p["kind"] in KINDS else 9))
+        plans = sorted(planned[day], key=lambda p: (order[p["state"]], list(ALL_KINDS).index(p["kind"]) if p["kind"] in ALL_KINDS else 99))
         chips = []
-        for key, items in groupby(sorted(logged[day], key=lambda e: list(KINDS).index(e["kind"])), key=lambda e: e["kind"]):
-            names = [e["animal"] for e in items]
-            chips.append({"group": KINDS[key][1], "state": "refused" if key == "refused" else "logged",
-                          "text": names[0] if len(names) == 1 else f"{KINDS[key][0].split()[0]} {len(names)}", "count": len(names),
-                          "title": f"{KINDS[key][0]}: {', '.join(names)}"})
+        for key, items in groupby(sorted(logged[day], key=lambda e: list(ALL_KINDS).index(e["kind"])), key=lambda e: e["kind"]):
+            items = list(items)
+            names = [e["title"] if e["group"] == "reminder" else e["animal"] for e in items]
+            chips.append({"group": ALL_KINDS[key][1], "state": "refused" if key == "refused" else "logged",
+                          "text": names[0] if len(names) == 1 else f"{ALL_KINDS[key][0].split()[0]} {len(names)}", "count": len(names),
+                          "title": f"{ALL_KINDS[key][0]}: {', '.join(names)}"})
         for (state, group), items in groupby(plans, key=lambda p: (p["state"], p["group"])):
             items = list(items)
             chips.append({"group": group, "state": state, "count": len(items),
-                          "text": (f"{items[0]['animal']} {items[0]['text']}" if state == "birthday" else items[0]["animal"])
+                          "text": (f"{items[0]['animal']} {items[0]['text']}" if state == "birthday" else items[0]["label" if group == "reminder" else "animal"])
                           if len(items) == 1 else f"{len(items)} {'birthdays' if state == 'birthday' else state}",
-                          "title": f"{items[0]['label']} {state}: {', '.join(p['animal'] for p in items)}"})
+                          "title": f"Reminder {state}: {', '.join(p['label'] for p in items)}" if group == "reminder"
+                          else f"{items[0]['label']} {state}: {', '.join(p['animal'] for p in items)}"})
         days.append({"date": day, "text": feeding.format_date(day), "in_month": day.month == first.month,
                      "today": day == today, "chips": chips, "logged": logged[day], "planned": plans})
     return [days[i:i + 7] for i in range(0, len(days), 7)]

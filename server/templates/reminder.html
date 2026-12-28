@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% block title %}{{ r.title }}{% endblock %}
+{% macro finish(skip) %}
+<form method="post" class="fields">
+<input type="hidden" name="due" value="{{ r.due }}">
+<label>Date and time <input type="datetime-local" name="at" required value="{{ at }}" max="{{ at }}"></label>
+<label>Notes <textarea name="notes" rows="2" maxlength="500"></textarea></label>
+<p class="soft">{% if r.unit %}The next one will be due {{ r.repeats|replace('every ', '') if r.every > 1 else 'one ' ~ r.unit }} after this date{% if skip %}, whether it's completed or skipped{% endif %}. From today, that's {{ next }}.{% else %}This is a one-time reminder, so it closes for good.{% endif %}</p>
+<div class="actions"><button name="action" value="done" class="primary">Complete</button>
+{% if skip %}<button name="action" value="skipped">Skip</button>{% endif %}</div>
+</form>
+{% endmacro %}
+{% block body %}
+<section class="panel reminder-head"><span class="mark reminder">{{ ui.icon(r.icon) }}</span>
+<div><h1>{{ r.title }}</h1>
+<p>{% if r.animal_id %}<a href="{{ url_for('animal_page', animal_id=r.animal_id) }}">{{ r.who }}</a>{% else %}{{ r.who }}{% endif %} &middot; {{ r.category }} &middot; {{ r.repeats }}</p>
+<p class="when {{ 'late' if r.state in ('due', 'overdue') else 'info' if r.state == 'soon' }}">{{ r.text[:1]|upper }}{{ r.text[1:] }} <span class="soft">{{ r.due_text }}</span></p>
+{% if r.notes %}<p class="notes">{{ r.notes }}</p>{% endif %}</div>
+<a class="button" href="{{ url_for('edit_reminder', reminder_id=r.id) }}">Edit</a></section>
+{% if r.state in ('due', 'overdue') %}{{ finish(true) }}
+{% else %}
+{% if r.state == 'soon' %}<form method="post" class="fields">
+<input type="hidden" name="due" value="{{ r.due }}">
+<button name="action" value="notice" class="primary">Clear heads-up</button>
+<p class="soft">It will still be due {{ r.due_text }}, and come back in red that day.</p>
+</form>{% endif %}
+<details><summary>Already done? Complete it early</summary>{{ finish(false) }}</details>
+{% endif %}
+{% endblock %}

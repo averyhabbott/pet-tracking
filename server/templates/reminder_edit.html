@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% block title %}{{ 'Edit reminder' if r else 'Add Reminder' }}{% endblock %}
+{% block body %}
+<h1>{{ 'Edit reminder' if r else 'Add Reminder' }}</h1>
+<form method="post" class="fields">
+<label>What <input name="title" maxlength="80" required placeholder="Change UVB bulb" value="{{ r.title if r }}"></label>
+<label>Category <select name="category">{% for c in categories %}<option{% if r and r.category == c %} selected{% endif %}>{{ c }}</option>{% endfor %}</select></label>
+{% if r %}<label>For <select name="animal"><option value="">General (no animal)</option>
+{% for a in animals %}<option value="{{ a.id }}"{% if a.id == r.animal_id %} selected{% endif %}>{{ a.name }}</option>{% endfor %}</select></label>
+{% else %}<fieldset class="whom"><legend>For (leave empty for a general reminder)</legend>
+{% for a in animals %}<label><input type="checkbox" name="animal" value="{{ a.id }}"{% if a.id == animal_id %} checked{% endif %}>{{ a.name }}</label>{% endfor %}</fieldset>{% endif %}
+<label>{{ 'Next' if r else 'First' }} due date <input type="date" name="due" required min="2000-01-01" max="2100-12-31" value="{{ r.due if r }}"></label>
+<div class="pair repeat"><label>Repeats <select name="unit"><option value="">Just once</option>
+{% for u in units %}<option value="{{ u }}"{% if r and r.unit == u %} selected{% endif %}>By {{ u }}</option>{% endfor %}</select></label>
+<label class="every">Every how many <input name="every" type="number" min="1" max="999" inputmode="numeric" value="{{ r.every if r and r.every else 1 }}"></label></div>
+<label>Heads-up, days before it's due <input name="lead_days" type="number" min="1" max="365" inputmode="numeric" placeholder="None" value="{{ r.lead_days if r and r.lead_days is not none }}"></label>
+<label>Notes <textarea name="notes" rows="3" maxlength="500">{{ r.notes if r }}</textarea></label>
+<div class="actions"><button class="primary">Save</button>
+{% if r %}<button name="remove" value="1" class="quiet" formnovalidate onclick="return confirm('Remove this reminder? What was already logged stays in the history.')">Remove</button>{% endif %}
+<a class="button quiet" href="{{ url_for('reminder_page', reminder_id=r.id) if r else url_for('animal_page', animal_id=animal_id, _anchor='reminders') if animal_id else url_for('reminders_page') }}">Cancel</a></div>
+</form>
+{% endblock %}

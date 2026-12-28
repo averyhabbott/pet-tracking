@@ -20,12 +20,12 @@
 <h2>{{ day.text }}{% if day.today %} <em>Today</em>{% endif %}</h2>
 {% if day.planned %}<h3>{{ 'Overdue and due' if day.today else 'Birthday' if day.planned[0].state == 'birthday' and day.planned|length == 1 else 'Coming up' }}</h3>
 <ul>{% for p in day.planned %}
-<li><span class="mark {{ p.group }}">{{ ui.icon(p.group) }}</span>{{ ui.thumb(p.photo, p.animal) }}
+<li><span class="mark {{ p.group }}">{{ ui.icon(p.icon or p.group) }}</span>{% if p.animal_id %}{{ ui.thumb(p.photo, p.animal) }}{% endif %}
 <span class="what"><b>{{ p.animal }}</b><span class="{{ 'late' if p.state == 'overdue' else 'soft' }}">{{ p.label }} &middot; {{ p.text }}</span></span>
-{% if p.state in ('due', 'overdue') and day.today %}<a class="button" href="{{ ui.log_url(p.kind, p.animal_id) }}" aria-label="Log {{ p.label|lower }} for {{ p.animal }}">Log</a>{% endif %}</li>
+{% if p.reminder_id %}<a class="button" href="{{ url_for('reminder_page', reminder_id=p.reminder_id) }}" aria-label="Open {{ p.label }} for {{ p.animal }}">Open</a>{% elif p.state in ('due', 'overdue') and day.today %}<a class="button" href="{{ ui.log_url(p.kind, p.animal_id) }}" aria-label="Log {{ p.label|lower }} for {{ p.animal }}">Log</a>{% endif %}</li>
 {% endfor %}</ul>{% endif %}
 {% if day.logged %}<h3>Logged</h3><ul>{% for e in day.logged %}
-<li><span class="mark {{ e.group }}{% if e.kind == 'refused' %} refused{% endif %}">{{ ui.icon(e.group) }}</span>{{ ui.thumb(e.photo, e.animal) }}
+<li><span class="mark {{ e.group }}{% if e.kind == 'refused' or e.size == 'skipped' %} refused{% endif %}">{{ ui.icon(e.icon) }}</span>{% if e.animal_id %}{{ ui.thumb(e.photo, e.animal) }}{% endif %}
 <span class="what"><b>{{ e.animal }}</b><span class="soft">{{ e.title }}{% if e.extra %} &middot; {{ e.extra }}{% endif %} &middot; {{ e.time }}</span></span>
 <a class="edit" href="{{ url_for('edit_entry', src=e.src, entry_id=e.id) }}" aria-label="Edit {{ e.animal }}: {{ e.summary }}">{{ ui.icon('edit') }}</a></li>
 {% endfor %}</ul>{% endif %}

@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime, time
+from datetime import date, datetime, time
 from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -21,6 +21,7 @@ import db
 import feeding
 import govee
 import readings
+import reminders
 
 TZ, FIVE = ZoneInfo("America/Chicago"), time(5)
 MAC = "aa:bb:cc:dd:ee:ff"
@@ -301,6 +302,48 @@ class Web(unittest.TestCase):
         self.assertEqual(self.c.post("/maintenance", data=dict(animal=1, detail="Nope")).status_code, 400)
         self.assertEqual(self.c.post("/maintenance", data=dict(animal=[1, 2], detail="Spot clean")).status_code, 302)
         self.assertIn("Spot clean", self.main("/history?animal=2"))
+
+    def test_custom_reminders(self):
+        self.add("Ann")
+        bulb = dict(title="Change UVB", category="Maintenance", due="2026-02-01", unit="day", every=180, lead_days=30)
+        for bad in (dict(title=""), dict(due="soon"), dict(category="x"), dict(unit="year"), dict(every=0), dict(lead_days=180), dict(animal=9)):
+            self.assertEqual(self.c.post("/reminders/add", data={**bulb, **bad}).status_code, 400, bad)
+        self.c.post("/reminders/add", data=dict(bulb, animal=1))
+        self.c.post("/reminders/add", data=dict(title="Order rats", category="Supplies", due="2026-01-01"))
+        act = lambda n, action, due, when="2026-01-01T09:00": self.c.post(
+            f"/reminders/{n}", data=dict(action=action, due=due, at=when)).status_code
+        bell = lambda: self.c.get("/").text.split('id="due-reminder"')[1].split("</section>")[0]
+        self.assertNotIn("Change UVB", bell())  # 31 days before
+        self.assertIn("due today", bell())
+        self.assertEqual(act(2, "done", "2026-01-01"), 302)  # once, so it's gone for good
+        self.assertEqual(self.c.get("/reminders/2").status_code, 404)
+        self.assertIn("Order rats", self.main("/history?kind=reminder:Supplies"))
+        self.now = at(2026, 1, 2, 12)
+        self.assertIn("due in 30d", bell())
+        self.assertEqual(act(1, "skipped", "2026-02-01"), 400)  # only once it's due
+        self.assertEqual(act(1, "notice", "2026-02-01"), 302)
+        self.assertNotIn("Change UVB", bell())
+        self.assertIn("Sun Feb 1", self.main("/animals/1"))  # the due date didn't move
+        self.now = at(2026, 2, 3, 12)
+        self.assertIn("2d overdue", bell())
+        self.assertEqual(act(1, "skipped", "2026-02-01", "2026-02-03T09:00"), 302)
+        self.assertEqual(act(1, "skipped", "2026-02-01", "2026-02-03T09:00"), 400)  # tapped twice
+        self.assertIn("Sun Aug 2", self.main("/animals/1"))
+        self.assertIn("Skipped: Change UVB", self.main("/history"))
+        self.now = at(2026, 7, 10, 12)
+        self.assertIn("due in 23d", bell())  # the heads-up is back for the next round
+        self.assertIn("Change UVB", self.main("/calendar?month=2026-08"))
+        self.assertEqual(self.c.get("/entries/reminder/2").status_code, 200)
+        self.c.post("/entries/reminder/2", data=dict(remove=1))
+        self.assertIn("Sun Feb 1", self.main("/animals/1"))  # taking back the skip brings it back
+        self.c.post("/reminders/1/edit", data=dict(bulb, due="2026-12-01", unit="", animal=""))
+        self.assertIn("General", self.main("/reminders"))
+        self.c.post("/reminders/1/edit", data=dict(remove=1))
+        self.assertIn("No reminders yet", self.main("/reminders"))
+
+    def test_reminder_months_end_early(self):
+        self.assertEqual(reminders.later(date(2026, 1, 31), 1, "month"), date(2026, 2, 28))
+        self.assertEqual(reminders.later(date(2026, 11, 30), 3, "month"), date(2027, 2, 28))
 
     def test_shed_stages_last_until_the_shed(self):
         self.add()

@@ -1,0 +1,7 @@
+<ul class="panel reminders">
+{% for r in items %}
+<li><a href="{{ url_for('reminder_page', reminder_id=r.id) }}"><span class="mark reminder">{{ ui.icon(r.icon) }}</span>
+<span class="what"><b>{{ r.title }}</b><span class="soft">{% if show_animal %}{{ r.who }} &middot; {% endif %}{{ r.repeats }}{% if r.lead_days is not none %} &middot; heads-up {{ r.lead_days }}d before{% endif %}</span></span>
+<span class="when {{ 'late' if r.state in ('due', 'overdue') else 'info' if r.state == 'soon' }}">{{ r.text }}<span class="soft">{{ r.due_text }}</span></span></a></li>
+{% endfor %}
+</ul>

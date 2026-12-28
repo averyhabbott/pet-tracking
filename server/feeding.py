@@ -66,5 +66,9 @@ def format_time(epoch: int, tz: ZoneInfo) -> str:
     return f"{d:%a %b} {d.day}, {d.hour % 12 or 12}:{d:%M} {'AM' if d.hour < 12 else 'PM'}"
 
 
+def span(days: int) -> str:
+    return f"{days}d" if days < 60 else f"{days // 30}mo" if days < 730 else f"{days // 365}y"
+
+
 def format_date(d: date) -> str:
     return f"{d:%a %b} {d.day}"

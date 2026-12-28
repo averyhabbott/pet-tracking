@@ -60,6 +60,8 @@
 {% for e in charts.growth.points %}<a class="point dot{% if e.left > 60 %} flip{% endif %}" style="left: {{ e.left }}%; bottom: {{ e.up }}%" href="{{ url_for('edit_entry', src=e.src, entry_id=e.id) }}" aria-label="{{ e.summary }}" data-tip="{{ e.summary }}"></a>{% endfor %}
 </div><div class="dates" aria-hidden="true">{% for t in charts.ticks %}<span style="left: {{ t.left }}%"{% if loop.index0 % 2 %} class="odd"{% endif %}>{{ t.text }}</span>{% endfor %}</div></div>
 {% else %}<p class="soft">{% if charts.weigh_ins >= 2 %}Fewer than two weigh-ins in this range. Try All.{% else %}A chart needs two weigh-ins; there {{ 'is one' if charts.weigh_ins else 'are none' }} so far.{% endif %} <a href="{{ ui.log_url('weight', animal.id) }}">Log a weight</a></p>{% endif %}
+<header class="title charts" id="reminders"><h2>Custom Reminders</h2>{% if not animal.retired_at %}<span class="links"><a class="button" href="{{ url_for('add_reminder', animal=animal.id) }}">Add Reminder</a></span>{% endif %}</header>
+{% with items = reminding %}{% if items %}{% include "_reminders.html" %}{% else %}<p class="soft">None for {{ animal.name }}.</p>{% endif %}{% endwith %}
 <header class="title charts"><h2>History</h2><p>{{ total }} entr{{ 'y' if total == 1 else 'ies' }}</p><span class="links"><a class="button" href="{{ ui.log_url('fed', animal.id) }}">Log something</a></span></header>
 {% if days %}<div class="panel">{{ ui.day_list(days, today, false) }}</div>
 {% if total > shown %}<p class="links"><a class="button" href="{{ url_for('history', animal=animal.id) }}">All {{ total }} entries</a></p>{% endif %}

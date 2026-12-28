@@ -17,6 +17,7 @@ import db
 import feeding
 import flash as flasher
 import readings
+import reminders
 
 MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
 MAX_EVENTS = 200
@@ -175,7 +176,9 @@ def entry_form(kind: str, tz, keep: int) -> tuple[int, dict]:
     if at > time.time() or when.year < 1990:
         abort(400, "The date and time can't be in the future.")
     values = {"notes": text_field("notes", 500)}
-    if care.KINDS[kind][1] == "feed":
+    if kind in reminders.KINDS:
+        pass  # only the time and notes can change
+    elif care.KINDS[kind][1] == "feed":
         values.update(meal_fields())
     elif kind == "weight":
         values["grams"] = number_field("grams", 0.1, 1_000_000, required=True)
@@ -186,6 +189,25 @@ def entry_form(kind: str, tz, keep: int) -> tuple[int, dict]:
     elif not values["notes"]:
         abort(400, "Write a note first.")
     return at, values
+
+
+def reminder_form() -> dict:
+    values = {"title": text_field("title", 80), "category": request.form.get("category"), "notes": text_field("notes", 500),
+              "unit": request.form.get("unit") or None, "lead_days": number_field("lead_days", 1, 365, int)}
+    if not values["title"]:
+        abort(400, "Say what the reminder is for.")
+    if values["category"] not in reminders.CATEGORIES or values["unit"] not in (None, *reminders.UNITS):
+        abort(400, "Choose a category and how it repeats from the lists.")
+    values["every"] = number_field("every", 1, 999, int, required=True) if values["unit"] else None
+    if values["unit"] and values["lead_days"] and values["lead_days"] >= values["every"] * reminders.UNITS[values["unit"]]:
+        abort(400, "The heads-up has to be shorter than the time between reminders.")
+    try:
+        due = date.fromisoformat(request.form.get("due", ""))
+    except ValueError:
+        due = date.min
+    if not 2000 <= due.year <= 2100:
+        abort(400, "Pick a due date.")
+    return dict(values, due=due.isoformat())
 
 
 def range_form(animal_id: int, range_id=None) -> dict:
@@ -240,6 +262,16 @@ def active_animal_id():
     return animal_id
 
 
+def active_reminders(animal_id=None, reminder_id=None):
+    _, tz = rules()
+    return reminders.active(get_db(), feeding.local(int(time.time()), tz).date(), tz, animal_id, reminder_id)
+
+
+def find_reminder(reminder_id: int) -> dict:
+    found = active_reminders(reminder_id=reminder_id)
+    return found[0] if found else abort(404, "That reminder is finished or was removed.")
+
+
 def active_animals():
     return get_db().execute("SELECT * FROM animals WHERE retired_at IS NULL "
                             "ORDER BY name COLLATE NOCASE").fetchall()
@@ -290,7 +322,8 @@ def create_app(database: str) -> Flask:
 
     @app.context_processor
     def top_bar():
-        return {"due_lists": lambda: care.due_lists(get_db(), active_animals(), int(time.time()), *rules())}
+        return {"due_lists": lambda: [*care.due_lists(get_db(), active_animals(), int(time.time()), *rules()),
+                                      reminders.panel(active_reminders())]}
 
     @app.before_request
     def same_site_only():
@@ -448,7 +481,7 @@ def create_app(database: str) -> Flask:
         if not 2000 <= first.year <= 2100:
             abort(400, "The calendar covers 2000 to 2100.")
         animals = [(a, care.tasks(get_db(), a, now, flip, tz)) for a in active_animals()]
-        weeks = care.calendar(get_db(), first, today, animals, tz)
+        weeks = care.calendar(get_db(), first, today, animals, tz, active_reminders())
         shown = {d["date"]: d for week in weeks for d in week}
         if day not in shown:
             day = first
@@ -461,13 +494,13 @@ def create_app(database: str) -> Flask:
         _, tz = rules()
         kind, page = request.args.get("kind", ""), max(1, min(10_000, request.args.get("page", 1, type=int)))
         animal_id = request.args.get("animal", type=int)
-        if kind not in care.KINDS:
+        if kind not in care.ALL_KINDS:
             kind = ""
         items = care.entries(get_db(), tz, animal_id, (kind,) if kind else (), limit=HISTORY_PAGE + 1,
                              offset=(page - 1) * HISTORY_PAGE)
         return render_template(
             "history.html", days=care.by_day(items[:HISTORY_PAGE]), more=len(items) > HISTORY_PAGE, page=page,
-            kind=kind, animal_id=animal_id, kinds=care.KINDS, today=feeding.local(int(time.time()), tz).date(),
+            kind=kind, animal_id=animal_id, kinds=care.ALL_KINDS, today=feeding.local(int(time.time()), tz).date(),
             animals=get_db().execute("SELECT id, name FROM animals ORDER BY name COLLATE NOCASE").fetchall())
 
     def log_page(kind, animal, entry=None):
@@ -504,9 +537,10 @@ def create_app(database: str) -> Flask:
 
     @app.route("/entries/<src>/<int:entry_id>", methods=["GET", "POST"])
     def edit_entry(src, entry_id):
-        table = {"feeding": "events", "care": "care"}.get(src) or abort(404)
+        table = {"feeding": "events", "care": "care", "reminder": "reminder_log"}.get(src) or abort(404)
+        kind = {"events": "type", "care": "kind", "reminder_log": "'reminder:' || category"}[table]
         con = get_db()
-        row = con.execute(f"SELECT *, {'type' if table == 'events' else 'kind'} AS kind FROM {table} WHERE id = ?"
+        row = con.execute(f"SELECT *, {kind} AS kind FROM {table} WHERE id = ?"
                           + (" AND undone_at IS NULL" if table == "events" else ""), (entry_id,)).fetchone() or abort(404)
         if request.method == "GET":
             return log_page(row["kind"], find_animal(row["animal_id"]), row)
@@ -514,7 +548,7 @@ def create_app(database: str) -> Flask:
             if table == "events":  # kept, so a tag that resends the press doesn't log it again
                 con.execute("UPDATE events SET undone_at = ? WHERE id = ?", (int(time.time()), entry_id))
             else:
-                con.execute("DELETE FROM care WHERE id = ?", (entry_id,))
+                con.execute(f"DELETE FROM {table} WHERE id = ?", (entry_id,))
         else:
             at, values = entry_form(row["kind"], rules()[1], row["at"])
             values["at"] = at
@@ -522,7 +556,84 @@ def create_app(database: str) -> Flask:
                         (*values.values(), entry_id))
         con.commit()
         flash("Entry removed." if request.form.get("remove") else "Saved.")
+        if row["animal_id"] is None:
+            return redirect(url_for("reminders_page"))
         return redirect(url_for("animal_page", animal_id=row["animal_id"]))
+
+    # --- Custom reminders -------------------------------------------------
+    def back_from(animal_id):
+        return redirect(url_for("animal_page", animal_id=animal_id, _anchor="reminders") if animal_id else url_for("reminders_page"))
+
+    @app.get("/reminders")
+    def reminders_page():
+        return render_template("reminders.html", items=active_reminders(), show_animal=True)
+
+    @app.route("/reminders/add", methods=["GET", "POST"])
+    def add_reminder():
+        animals = {a["id"]: a["name"] for a in active_animals()}
+        if request.method == "GET":
+            animal_id = request.args.get("animal", type=int)
+            return render_template("reminder_edit.html", r=None, animals=active_animals(), categories=reminders.CATEGORIES,
+                                   units=reminders.UNITS, animal_id=animal_id if animal_id in animals else None)
+        values, con = reminder_form(), get_db()
+        picked = list(dict.fromkeys(request.form.getlist("animal", type=int)))
+        if any(i not in animals for i in picked):
+            abort(400, "Choose active animals.")
+        for animal_id in picked or [None]:  # one each, so every animal keeps its own due date
+            row = dict(values, animal_id=animal_id)
+            con.execute(f"INSERT INTO reminders ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+        con.commit()
+        flash("Reminder added" + (f" for {', '.join(animals[i] for i in picked)}." if picked else "."))
+        return back_from(picked[0] if len(picked) == 1 else None)
+
+    @app.route("/reminders/<int:reminder_id>", methods=["GET", "POST"])
+    def reminder_page(reminder_id):
+        r, con, now, (_, tz) = find_reminder(reminder_id), get_db(), int(time.time()), rules()
+        today = feeding.local(now, tz).date()
+        if request.method == "GET":
+            due = reminders.later(today, r["every"], r["unit"]) if r["unit"] else None
+            return render_template("reminder.html", r=r, at=feeding.local(now, tz).strftime("%Y-%m-%dT%H:%M"),
+                                   next=due and f"{feeding.format_date(due)}, {due.year}")
+        action = request.form.get("action")
+        if request.form.get("due") != r["due"].isoformat():
+            abort(400, "That reminder has already moved on. Open it again to see its new due date.")
+        if action == "notice":
+            con.execute("UPDATE reminders SET noticed = ? WHERE id = ?", (r["due"].isoformat(), reminder_id))
+            flash(f"Heads-up cleared. {r['title']} is still due {r['due_text']}.")
+        elif action == "done" or (action == "skipped" and r["state"] in ("due", "overdue")):
+            at, values = entry_form(f"reminder:{r['category']}", tz, now)
+            con.execute("INSERT INTO reminder_log (reminder_id, animal_id, at, title, category, action, notes) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (reminder_id, r["animal_id"], at, r["title"], r["category"], action, values["notes"]))
+            after = active_reminders(reminder_id=reminder_id)
+            flash(f"{r['title']} {'completed' if action == 'done' else 'skipped'}."
+                  + (f" Next due {after[0]['due_text']}." if after else ""))
+        else:
+            abort(400, "A reminder can only be skipped once it's due.")
+        con.commit()
+        return back_from(r["animal_id"])
+
+    @app.route("/reminders/<int:reminder_id>/edit", methods=["GET", "POST"])
+    def edit_reminder(reminder_id):
+        r, con = find_reminder(reminder_id), get_db()
+        if request.method == "GET":
+            return render_template("reminder_edit.html", r=r, animals=active_animals(), categories=reminders.CATEGORIES,
+                                   units=reminders.UNITS)
+        if request.form.get("remove"):
+            con.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
+            con.commit()
+            flash("Reminder removed.")
+            return back_from(r["animal_id"])
+        values = dict(reminder_form(), animal_id=request.form.get("animal", type=int))
+        if values["animal_id"] is not None and values["animal_id"] not in [a["id"] for a in active_animals()]:
+            abort(400, "Choose an active animal.")
+        # The date on the form wins over anything logged so far.
+        con.execute(f"UPDATE reminders SET {', '.join(f'{k} = ?' for k in values)}, after_log = "
+                    "(SELECT COALESCE(MAX(id), 0) FROM reminder_log WHERE reminder_id = ?) WHERE id = ?",
+                    (*values.values(), reminder_id, reminder_id))
+        con.commit()
+        flash("Saved.")
+        return redirect(url_for("reminder_page", reminder_id=reminder_id))
 
     # --- Webcams and environment -----------------------------------------
     @app.get("/webcams")
@@ -654,7 +765,7 @@ def create_app(database: str) -> Flask:
         sensors, outlets = environment(now, animal_id)
         return render_template("animal.html", animal=animal, a=tile(animal, now), near=near, age=age, today=today,
                                usual=care.meal(*(animal[k] for k in db.MEAL)), months=months,
-                               charts=care.charts(items, now, months, tz), days=care.by_day(items[:PET_HISTORY]), shown=PET_HISTORY,
+                               charts=care.charts(items, now, months, tz), days=care.by_day(items[:PET_HISTORY]), reminding=active_reminders(animal_id), shown=PET_HISTORY,
                                total=len(items), born=born, photos=photo_list(animal_id),
                                cameras=cameras(animal_id), sensors=with_sparks(sensors, now), outlets=outlets,
                                fmt=lambda t: feeding.format_time(t, tz))

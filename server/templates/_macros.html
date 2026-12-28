@@ -4,6 +4,9 @@
 {%- elif name == 'weight' %}<path d="M12 4v16M7 20h10M4 7h16M4 7l-2.5 7a3 3 0 0 0 5 0zM20 7l-2.5 7a3 3 0 0 0 5 0z"/>
 {%- elif name == 'shed' %}<path d="M5 20c6 0 7-3 4-6s-2-7 4-7h3M16 4v6l4-3zM12 20h8" stroke-dasharray="3 2.2"/>
 {%- elif name == 'shedding' %}<path d="M4 4l16 16M9.5 5.9A9.6 9.6 0 0 1 12 5.5c5 0 8 4 9 6.5a13 13 0 0 1-2.6 3.7M15.4 17.6a9 9 0 0 1-3.4.9c-5 0-8-4-9-6.5a13 13 0 0 1 3.8-4.7M10 10a2.8 2.8 0 0 0 4 4"/>
+{%- elif name == 'reminder' %}<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4M12 5V3"/>
+{%- elif name == 'health' %}<path d="M12 20C5 15.5 3.5 12 3.5 9a4.5 4.5 0 0 1 8.5-2 4.5 4.5 0 0 1 8.5 2c0 3-1.5 6.500-8.500 11z"/>
+{%- elif name == 'supplies' %}<path d="M4 8l8-4 8 4v8.500l-8 4-8-4zM4 8l8 4 8-4M12 12v8.500"/>
 {%- elif name == 'note' %}<path d="M5 4h14v16H5zM8.5 9h7M8.5 13h7M8.5 17h4"/>
 {%- elif name == 'birthday' %}<path d="M4 20h16v-8H4zM4 15.5c2.7 2 5.3-2 8 0s5.3-2 8 0M12 12V8M12 5.5v-1"/>
 {%- elif name == 'home' %}<path d="M4 11l8-7 8 7v9h-6v-6h-4v6H4z"/>
@@ -19,9 +22,9 @@
 {% macro log_url(kind, animal_id) %}{{ url_for('log', kind=kind, animal=animal_id) }}{% endmacro %}
 
 {% macro entry(e, show_animal=true) %}
-<li class="entry"><span class="mark {{ e.group }}{% if e.kind == 'refused' %} refused{% endif %}">{{ icon(e.group) }}</span>
+<li class="entry"><span class="mark {{ e.group }}{% if e.kind == 'refused' or e.size == 'skipped' %} refused{% endif %}">{{ icon(e.icon) }}</span>
 <span class="time">{{ e.time }}</span>
-{% if show_animal %}<a class="who" href="{{ url_for('animal_page', animal_id=e.animal_id) }}">{{ thumb(e.photo, e.animal) }}{{ e.animal }}</a>{% endif %}
+{% if show_animal and e.animal_id %}<a class="who" href="{{ url_for('animal_page', animal_id=e.animal_id) }}">{{ thumb(e.photo, e.animal) }}{{ e.animal }}</a>{% elif show_animal %}<span class="who">{{ e.animal }}</span>{% endif %}
 <span class="what"><b>{{ e.title }}</b>{% if e.extra %} <span class="soft">&middot; {{ e.extra }}</span>{% endif %}
 {% if e.notes %}<span class="soft notes">{{ e.notes }}</span>{% endif %}</span>
 <a class="edit" href="{{ url_for('edit_entry', src=e.src, entry_id=e.id) }}" aria-label="Edit {{ e.animal }}: {{ e.summary }}">{{ icon('edit') }}</a></li>

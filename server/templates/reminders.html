@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% block title %}Custom Reminders{% endblock %}
+{% block body %}
+<header class="title"><span class="links"><a class="button" href="{{ url_for('add_reminder') }}">Add Reminder</a></span></header>
+{% if items %}{% include "_reminders.html" %}
+{% else %}<p>No reminders yet. Add one for anything that comes around again, such as changing a bulb or ordering food.</p>{% endif %}
+{% endblock %}

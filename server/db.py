@@ -48,6 +48,30 @@ CREATE TABLE IF NOT EXISTS presses (
     care_id INTEGER REFERENCES care(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS presses_by_care ON presses (care_id);
+CREATE TABLE IF NOT EXISTS reminders (
+    id INTEGER PRIMARY KEY,
+    animal_id INTEGER REFERENCES animals(id), -- empty for a general reminder
+    title TEXT NOT NULL,
+    category TEXT NOT NULL,
+    due TEXT NOT NULL, -- counts until something is logged after after_log
+    after_log INTEGER NOT NULL DEFAULT 0,
+    every INTEGER,
+    unit TEXT, -- day, week or month; empty for a one-time reminder
+    lead_days INTEGER, -- how early the heads-up starts
+    noticed TEXT, -- the due date whose heads-up was cleared
+    notes TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS reminder_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, -- never reused, because after_log compares them
+    reminder_id INTEGER REFERENCES reminders(id) ON DELETE SET NULL,
+    animal_id INTEGER REFERENCES animals(id),
+    at INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('done', 'skipped')),
+    notes TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS log_by_reminder ON reminder_log (reminder_id, id);
 CREATE TABLE IF NOT EXISTS photos (
     id INTEGER PRIMARY KEY,
     animal_id INTEGER NOT NULL REFERENCES animals(id),

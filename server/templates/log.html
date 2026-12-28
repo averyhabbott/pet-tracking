@@ -2,7 +2,7 @@
 {% import "_macros.html" as ui with context %}
 {% block title %}{{ 'Edit entry' if entry else 'Log' }}{% endblock %}
 {% block body %}
-<h1>{% if entry %}{{ animal.name }}: edit entry{% else %}Log something{% endif %}</h1>
+<h1>{% if entry %}{{ animal.name if animal else 'General' }}: edit entry{% else %}Log something{% endif %}</h1>
 {% if not entry %}<p class="tabs">{% for k, (label, group) in kinds.items() %}<a href="{{ url_for('log', kind=k, animal=animal.id if animal else none) }}"{% if k == kind %} aria-current="true"{% endif %}>{{ ui.icon(group) }}{{ label }}</a>{% endfor %}</p>{% endif %}
 <form method="post" class="fields">
 {% if not entry %}

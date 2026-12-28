@@ -1,5 +1,5 @@
-:root { color-scheme: dark; --bg: #0b0f0b; --bar: #121712; --card: #151b15; --text: #eef1ec; --soft: #a3ada3; --line: #2a332a; --accent: #7fd08f; --on: #0b150d; --hungry: #ff9a7b; --feed: #e8694a; --shed: #9a7fe6; --clean: #c98500; --weight: #3d94d6; --note: #8d998e; }
-.feed { --c: var(--feed); } .shed { --c: var(--shed); } .clean { --c: var(--clean); } .weight { --c: var(--weight); } .note { --c: var(--note); }
+:root { color-scheme: dark; --bg: #0b0f0b; --bar: #121712; --card: #151b15; --text: #eef1ec; --soft: #a3ada3; --line: #2a332a; --accent: #7fd08f; --on: #0b150d; --hungry: #ff9a7b; --feed: #e8694a; --shed: #9a7fe6; --clean: #c98500; --weight: #3d94d6; --note: #8d998e; --reminder: #5b8def; }
+.feed { --c: var(--feed); } .shed { --c: var(--shed); } .clean { --c: var(--clean); } .weight { --c: var(--weight); } .note { --c: var(--note); } .reminder { --c: var(--reminder); }
 .icon { width: 1.25em; height: 1.25em; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.45 system-ui, sans-serif; }
@@ -22,6 +22,7 @@ nav { grid-column: 2; display: flex; gap: 4px; }
 .due-panel li a { display: flex; align-items: center; gap: 12px; padding: 8px 16px; color: inherit; text-decoration: none; }
 .due-panel li a:hover { background: #1d2a1f; }
 .due-panel li a:focus-visible { outline-offset: -3px; }
+.due-panel li .mark { width: 40px; height: 40px; }
 .due-panel .who { flex: 1; min-width: 0; }
 .due-panel .who > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .due-panel .when { flex: none; }
@@ -136,7 +137,7 @@ a.env:hover { border-color: var(--soft); }
 table { width: 100%; max-width: 620px; border-collapse: collapse; }
 th, td { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line); text-align: left; font-weight: 400; font-variant-numeric: tabular-nums; }
 thead th { color: var(--soft); }
-#ranges { scroll-margin-top: 110px; }
+#ranges, #reminders { scroll-margin-top: 110px; }
 .sheets { display: grid; margin-bottom: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 14px; align-items: start; }
 .sheet { max-width: none; margin: 0; scroll-margin-top: 110px; }
 .sheet p, .sheet h3 { margin: 0; }
@@ -214,7 +215,7 @@ progress { width: 100%; height: 10px; margin: 0 0 12px; accent-color: var(--acce
 .now .cam { max-width: 640px; }
 
 .timeline { padding: 16px 20px; }
-.timeline .line { display: grid; grid-template-columns: 110px 1fr; align-items: center; }
+.timeline .line { display: grid; grid-template-columns: 138px 1fr; align-items: center; }
 .timeline .label { display: flex; align-items: center; gap: 8px; }
 .timeline .label .icon { color: color-mix(in srgb, var(--c), #fff 30%); }
 .track { position: relative; height: 34px; margin-right: 10px; background: linear-gradient(var(--line), var(--line)) center / 100% 1px no-repeat; }
@@ -350,3 +351,24 @@ summary.entry { margin: 0; font-size: inherit; font-weight: 400; }
 
 .birthday { --c: var(--note); }
 .fields input, .fields select, .fields textarea { width: 100%; }
+
+.info, .due-panel .when.info { color: color-mix(in srgb, var(--reminder), #fff 35%); font-weight: 600; }
+.reminders { max-width: 760px; margin: 0 0 16px; padding: 6px 0; list-style: none; }
+.reminders a { display: flex; align-items: center; gap: 14px; padding: 10px 16px; color: inherit; text-decoration: none; }
+.reminders a:hover { background: #1d2a1f; }
+.reminders li + li { border-top: 1px solid var(--line); }
+.reminders .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.reminders .when { flex: none; text-align: right; font-size: .95rem; }
+.reminders .when.late { font-weight: 600; }
+.reminders .soft { display: block; font-size: .88rem; font-weight: 400; }
+.reminder-head { display: flex; align-items: flex-start; gap: 14px; max-width: 760px; margin-bottom: 20px; padding: 16px; }
+.reminder-head > div { flex: 1; min-width: 0; }
+.reminder-head h1 { margin: 0; }
+.reminder-head p { margin: 4px 0 0; }
+.notes { white-space: pre-line; overflow-wrap: anywhere; }
+.whom { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.whom legend { padding: 0 0 4px; color: var(--soft); }
+.whom label { display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); cursor: pointer; }
+.whom label:has(:checked) { border-color: var(--accent); background: #1d2a1f; }
+.fields .whom input { width: 20px; height: 20px; }
+.repeat:has(option[value=""]:checked) .every { display: none; }
