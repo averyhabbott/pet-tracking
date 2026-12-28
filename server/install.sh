@@ -3,6 +3,8 @@
 #   bash server/install.sh
 # nginx serves the dashboard and the cameras on port 80 (nginx.conf).
 # It also installs the Bluetooth listener for temperature sensors and turns Bluetooth on.
+# It also sets up PlatformIO, which builds the tag firmware and flashes tags plugged in by USB. The first
+# time, that downloads the compiler and takes a while.
 # The database lives in /var/lib/pet-tracking and is kept across updates.
 set -euo pipefail
 [ "$(id -u)" -ne 0 ] || { echo "Run this as your normal user, not with sudo."; exit 1; }
@@ -21,6 +23,7 @@ After=network.target
 User=$(id -un)
 WorkingDirectory=$PWD
 StateDirectory=pet-tracking
+SupplementaryGroups=dialout
 Environment=PET_DB=/var/lib/pet-tracking/pets.db PET_PORT=8081
 ExecStart="$PWD/.venv/bin/python" app.py
 Restart=on-failure
@@ -65,6 +68,10 @@ sudo systemctl restart nginx
 for _ in $(seq 20); do
   if .venv/bin/python -c 'import urllib.request as u; u.urlopen("http://127.0.0.1/", timeout=2)' 2>/dev/null; then
     sudo systemctl restart pet-tracking-sensors
+    echo "The dashboard is up. Building the tag firmware..."
+    [ -x ../tag/.venv/bin/python ] || python3 -m venv ../tag/.venv
+    ../tag/.venv/bin/python -m pip install -q "platformio>=6.2,<7"
+    ../tag/.venv/bin/pio run -s -d ../tag
     echo "Running: http://$(hostname).local"
     exit 0
   fi

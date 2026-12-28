@@ -72,8 +72,8 @@ class Web(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    def add(self, name="Noodle", days=7, buttons=2):
-        self.assertEqual(self.c.post("/animals", data=dict(name=name, interval_days=days, buttons=buttons)).status_code, 302)
+    def add(self, name="Noodle", days=7):
+        self.assertEqual(self.c.post("/animals", data=dict(name=name, interval_days=days)).status_code, 302)
 
     def sync(self, *events):
         r = self.c.post("/api/tag/sync", json=dict(mac=MAC, board="4.2", width=400, height=300, events=list(events)))
@@ -90,6 +90,10 @@ class Web(unittest.TestCase):
         self.c.post(f"/tags/{MAC}", data=dict(animal_id=1))
         a = self.sync()["animal"]
         self.assertEqual((a["name"], a["status"]), ("Noodle", "HUNGRY"))
+        self.assertEqual(self.c.post(f"/tags/{MAC}/remove").status_code, 302)
+        self.assertNotIn(MAC, self.c.get("/tags").text)
+        self.assertEqual(self.c.post(f"/tags/{MAC}/remove").status_code, 404)
+        self.assertIsNone(self.sync()["animal"])  # still powered on, so it's back as a new tag
 
     def test_feed_refuse_undo_and_retries(self):
         self.add()
@@ -154,9 +158,29 @@ class Web(unittest.TestCase):
         again = dict(self.press("3", "undo", self.now + 7), undo_id="1")
         self.assertEqual(self.sync(again)["results"][0]["result"], "nothing_to_undo")
 
+    def test_care_presses_are_logged_once_and_undone(self):
+        self.add()
+        self.sync()
+        self.c.post(f"/tags/{MAC}", data=dict(animal_id=1))
+        clean = self.press("1", "clean", self.now)
+        a = self.sync(clean)["animal"]
+        self.assertEqual((a["last_care_type"], a["last_care"]), ("clean", self.now))
+        self.assertEqual(self.sync(clean)["results"][0]["result"], "duplicate")
+        first = self.now
+        self.now += 60
+        self.assertEqual(self.sync(self.press("2", "shed", self.now))["animal"]["last_care_type"], "shed")
+        self.assertIn("Good shed", self.c.get("/history").text)
+        undo = dict(self.press("3", "undo", self.now), undo_id="2", undo_type="shed", undo_at=self.now)
+        self.assertEqual(self.sync(undo)["animal"]["last_care_type"], "clean")
+        # A retried undo must not also remove the clean.
+        self.assertEqual(self.sync(undo)["results"][0]["result"], "duplicate")
+        by_time = dict(self.press("4", "undo", self.now), undo_type="clean", undo_at=first)
+        self.assertIsNone(self.sync(by_time)["animal"]["last_care"])
+        self.assertEqual(self.sync(dict(by_time, id="5"))["results"][0]["result"], "nothing_to_undo")
+
     def test_bad_tag_input(self):
-        self.add(buttons=1)
-        r = self.sync(self.press("1", "refused"), self.press("2", "fed", animal=99), self.press("3", ["x"]), "junk")
+        self.add()
+        r = self.sync(self.press("1", "dance"), self.press("2", "fed", animal=99), self.press("3", ["x"]), "junk")
         self.assertEqual([x["result"] for x in r["results"]], ["rejected"] * 4)
         self.assertEqual(self.c.post("/api/tag/sync", json=dict(mac="nope")).status_code, 400)
         self.assertEqual(self.c.post("/api/tag/sync", json=[1]).status_code, 400)
@@ -188,7 +212,7 @@ class Web(unittest.TestCase):
         self.assertEqual(self.c.post("/animals/1/log", data=dict(type="fed"), headers={"Origin": "http://evil.test"}).status_code, 403)
 
     def test_home_tile_details(self):
-        self.c.post("/animals", data=dict(name="Noodle", interval_days=7, buttons=2, full_name="Sir Noodle", morph="Ghost", sex="Male"))
+        self.c.post("/animals", data=dict(name="Noodle", interval_days=7, full_name="Sir Noodle", morph="Ghost", sex="Male"))
         page = self.c.get("/").text
         self.assertIn("<b>1</b> animal &middot; <b>1</b> to feed", page)
         self.assertIn("Sir Noodle \u00b7 Ghost", page)

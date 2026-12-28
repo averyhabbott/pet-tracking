@@ -9,7 +9,6 @@ struct AnimalView {
   time_t lastRefused;  // 0 = none since the last feeding
   time_t due;          // 0 = don't show
   bool timeKnown;
-  bool canRefuse;  // label the REFUSED button
   const char *badge;  // short warning, or nullptr
 };
 

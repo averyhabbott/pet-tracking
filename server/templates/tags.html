@@ -1,16 +1,19 @@
 {% extends "base.html" %}
 {% block title %}Tags{% endblock %}
 {% block body %}
-<h1>Tags</h1>
+<header class="title"><h1>Tags</h1><span class="links"><a class="button" href="{{ url_for('add_tag') }}">Add or update a tag</a></span></header>
 {% for t in tags %}
+{% set owner = (animals|selectattr('id', 'equalto', t.animal_id)|first).name if t.animal_id else none %}
+{% set warning = 'Are you sure you want to remove ' ~ (owner ~ "'s tag" if owner else 'this unassigned tag') ~ ' (' ~ t.mac ~ ')?\n\nEverything it logged is kept. If the tag is still powered on, it comes back as unassigned at its next check-in.' %}
 <form method="post" action="{{ url_for('assign_tag', mac=t.mac) }}" class="card row">
-<div><strong>{{ t.mac }}</strong><br>{{ t.board }}{% if t.width and t.height %} {{ t.width }} x {{ t.height }}{% endif %}<br>Last seen {{ fmt(t.last_seen) }}</div>
+<div><strong>{{ t.mac }}</strong><br>{{ t.board }}{% if t.width and t.height %} {{ t.width }} x {{ t.height }}{% endif %}<br>Firmware {{ t.firmware or "unknown" }}<br>Last seen {{ fmt(t.last_seen) }}</div>
 <label>Animal
 <select name="animal_id">
 <option value="">Unassigned</option>
 {% for a in animals %}<option value="{{ a.id }}"{% if a.id == t.animal_id %} selected{% endif %}>{{ a.name }}</option>{% endfor %}
 </select></label>
 <button class="primary">Save</button>
+<button class="quiet" formaction="{{ url_for('remove_tag', mac=t.mac) }}" onclick="return confirm({{ warning|tojson|forceescape }})">Remove</button>
 </form>
-{% else %}<p>No tags yet. A tag appears here the first time it connects.</p>{% endfor %}
+{% else %}<p>No tags yet. Plug one into the Pi and choose "Add or update a tag".</p>{% endfor %}
 {% endblock %}

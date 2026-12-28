@@ -132,7 +132,7 @@ void showAnimal(const AnimalView &v, bool quick) {
   static AnimalView last{};
   static String lastName;
   quick = quick && !menuOpen && lastName == v.name && last.hungry == v.hungry && last.lastFed == v.lastFed &&
-          last.lastRefused == v.lastRefused && last.due == v.due && last.canRefuse == v.canRefuse;
+          last.lastRefused == v.lastRefused && last.due == v.due;
   last = v;
   lastName = v.name;
   constexpr int NAME_Y = SMALL ? 18 : 60, BAND_Y = SMALL ? 24 : 92, BAND_H = SMALL ? 41 : 80;
@@ -142,7 +142,7 @@ void showAnimal(const AnimalView &v, bool quick) {
   begin();
   buttonLabel("FED", TOP_BUTTON_Y);
   wheelLabel(false);
-  if (v.canRefuse) buttonLabel("REFUSED", BOTTOM_BUTTON_Y);
+  buttonLabel("MAINTENANCE", BOTTOM_BUTTON_Y);
 
   const int nameW = SCREEN_W - 2 * MARGIN - (SMALL ? 54 : 88);
   if (v.badge) {
@@ -191,14 +191,16 @@ void showMessage(const char *title, const char *line1, const char *line2, const 
 }
 
 void showMenu(const char *const *items, size_t count, size_t selected) {
-  constexpr int ROW = SMALL ? 27 : 56, TOP = SMALL ? 8 : 24, W = SCREEN_W - WHEEL_W - 8;
+  constexpr int ROW = SMALL ? 17 : 40, TOP = SMALL ? 1 : 10, W = SCREEN_W - WHEEL_W - 8;
+  constexpr int BESIDE_BACK = SCREEN_W - (SMALL ? 76 : 124);  // the last rows sit beside the BACK label
   const GFXfont *f = SMALL ? &FreeSansBold9pt7b : &FreeSansBold12pt7b;
   begin();
   wheelLabel(true);
   buttonLabel("BACK", BOTTOM_BUTTON_Y);
   for (size_t i = 0; i < count; i++) {
     const int y = TOP + i * ROW;
-    if (i == selected) canvas.fillRoundRect(2, y, W, ROW - 3, 4, BLACK);
+    const int w = y + ROW > BOTTOM_BUTTON_Y - (SMALL ? 10 : 17) ? BESIDE_BACK : W;
+    if (i == selected) canvas.fillRoundRect(2, y, w, ROW - (SMALL ? 1 : 3), 4, BLACK);
     text(items[i], MARGIN + 2, y + ROW / 2 + (SMALL ? 5 : 7), f, i == selected ? WHITE : BLACK);
   }
   present(menuOpen);

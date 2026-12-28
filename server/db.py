@@ -9,7 +9,6 @@ CREATE TABLE IF NOT EXISTS animals (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
     interval_days INTEGER NOT NULL CHECK (interval_days >= 1),
-    two_buttons INTEGER NOT NULL DEFAULT 0,
     retired_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS tags (
@@ -43,6 +42,12 @@ CREATE TABLE IF NOT EXISTS care (
     notes TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS care_by_animal ON care (animal_id, kind, at);
+-- Tag presses that went to the care table, so a resent one isn't logged twice. care_id is empty once that entry is gone.
+CREATE TABLE IF NOT EXISTS presses (
+    client_id TEXT PRIMARY KEY,
+    care_id INTEGER REFERENCES care(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS presses_by_care ON presses (care_id);
 CREATE TABLE IF NOT EXISTS photos (
     id INTEGER PRIMARY KEY,
     animal_id INTEGER NOT NULL REFERENCES animals(id),
@@ -101,6 +106,9 @@ NEW_COLUMNS = {"events": {**MEAL, "notes": "TEXT NOT NULL DEFAULT ''"},
     "full_name": "TEXT NOT NULL DEFAULT ''", "species": "TEXT NOT NULL DEFAULT ''",
     "morph": "TEXT NOT NULL DEFAULT ''", "sex": "TEXT NOT NULL DEFAULT ''", "photo": "TEXT",
 }}
+# What a tag calls each care entry, and the kind and detail it is logged as.
+TAG_CARE = {"clean": ("clean", "Full clean"), "spot": ("clean", "Spot clean"), "water": ("clean", "Water bowl"),
+            "shed": ("shed", "Good shed")}
 DEFAULTS = {"timezone": "America/Chicago", "flip_time": "05:00", "check_in_minutes": "15"}
 
 
@@ -121,7 +129,10 @@ def init(path: str) -> None:
             if name not in have:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS sensor_address ON sensors (address)")
-    if "temp_min" in {r["name"] for r in con.execute("PRAGMA table_info(animals)")}:
+    animals = {r["name"] for r in con.execute("PRAGMA table_info(animals)")}
+    if "two_buttons" in animals:  # every tag has the same buttons now
+        con.execute("ALTER TABLE animals DROP COLUMN two_buttons")
+    if "temp_min" in animals:
         # Each animal used to have a single range. It becomes one named range.
         limits = ", ".join(LIMITS)
         con.execute(f"INSERT INTO ranges (animal_id, name, {limits}) SELECT id, 'Enclosure', {limits} FROM animals "
@@ -163,19 +174,30 @@ def last_event(con, animal_id: int, kind: str) -> int | None:
                        "AND undone_at IS NULL", (animal_id, kind)).fetchone()[0]
 
 
+def last_care(con, animal_id: int) -> tuple[str, int] | None:
+    """The latest entry a tag could have logged in the care table: the tags' name for it, and when."""
+    names = {entry: name for name, entry in TAG_CARE.items()}
+    for r in con.execute("SELECT kind, detail, at FROM care WHERE animal_id = ? ORDER BY at DESC, id DESC", (animal_id,)):
+        if (r["kind"], r["detail"]) in names:
+            return names[r["kind"], r["detail"]], r["at"]
+    return None
+
+
 def record(con, animal, kind: str, at: int, source: str, client_id: str | None = None,
            undo_id: str | None = None, undo_entry: tuple[str, int] | None = None) -> str:
-    """Apply fed/refused/undo. Safe to repeat with the same client_id.
+    """Apply fed, refused, a care entry or undo. Safe to repeat with the same client_id.
 
     A press only says fed or refused, so the entry gets the animal's usual meal.
 
     An undo can name its entry, by client_id or by (type, at). It then removes that entry
-    or nothing. Otherwise it removes the latest one.
+    or nothing. Otherwise it removes the latest feeding or refusal.
     """
-    if client_id and con.execute("SELECT 1 FROM events WHERE client_id = ? OR undo_client_id = ?",
-                                 (client_id, client_id)).fetchone():
+    if client_id and con.execute("SELECT 1 FROM events WHERE client_id = ? OR undo_client_id = ? "
+                                 "UNION ALL SELECT 1 FROM presses WHERE client_id = ?", (client_id,) * 3).fetchone():
         return "duplicate"
     if kind == "undo":
+        if undo_entry and undo_entry[0] in TAG_CARE:
+            return undo_care(con, animal, client_id, undo_id, *undo_entry)
         if undo_id:
             match, args = "client_id = ?", (undo_id,)
         elif undo_entry:
@@ -188,9 +210,28 @@ def record(con, animal, kind: str, at: int, source: str, client_id: str | None =
             "SELECT id FROM events WHERE animal_id = ? AND undone_at IS NULL AND " + match +
             " ORDER BY at DESC, id DESC LIMIT 1)", (at, client_id, animal["id"], *args))
         return "ok" if cur.rowcount else "nothing_to_undo"
-    if kind not in ("fed", "refused") or (kind == "refused" and not animal["two_buttons"]):
+    if isinstance(kind, str) and kind in TAG_CARE:
+        care_id = con.execute("INSERT INTO care (animal_id, at, kind, detail) VALUES (?, ?, ?, ?)",
+                              (animal["id"], at, *TAG_CARE[kind])).lastrowid
+        if client_id:
+            con.execute("INSERT INTO presses VALUES (?, ?)", (client_id, care_id))
+        return "ok"
+    if kind not in ("fed", "refused"):
         return "rejected"
     con.execute(f"INSERT INTO events (animal_id, type, at, source, client_id, {', '.join(MEAL)}) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (animal["id"], kind, at, source, client_id, *(animal[k] for k in MEAL)))
     return "ok"
+
+
+def undo_care(con, animal, client_id: str | None, undo_id: str | None, kind: str, at: int) -> str:
+    """Remove one care entry, by the press that logged it or by its type and time."""
+    if undo_id:
+        match, args = "id = (SELECT care_id FROM presses WHERE client_id = ?)", (undo_id,)
+    else:
+        match, args = "kind = ? AND detail = ? AND at = ?", (*TAG_CARE[kind], at)
+    gone = con.execute("DELETE FROM care WHERE id = (SELECT id FROM care WHERE animal_id = ? AND "
+                       + match + " ORDER BY id DESC LIMIT 1)", (animal["id"], *args)).rowcount
+    if client_id:
+        con.execute("INSERT INTO presses VALUES (?, NULL)", (client_id,))
+    return "ok" if gone else "nothing_to_undo"

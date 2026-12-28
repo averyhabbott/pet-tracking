@@ -2,6 +2,7 @@
 import hashlib
 import os
 import re
+import socket
 import time
 from datetime import date, datetime, time as clock, timedelta
 from urllib.parse import urlsplit
@@ -14,6 +15,7 @@ import backup
 import care
 import db
 import feeding
+import flash as flasher
 import readings
 
 MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
@@ -59,13 +61,15 @@ def describe(animal, now: int) -> dict:
     fed, refused = (db.last_event(con, animal["id"], k) for k in ("fed", "refused"))
     st = feeding.status(now, fed, refused, animal["interval_days"], flip, tz)
     daily = animal["interval_days"] == 1
+    latest = db.last_care(con, animal["id"])
     return {
         "id": animal["id"], "name": animal["name"], "display_name": feeding.plain_text(animal["name"]),
-        "interval_days": animal["interval_days"], "two_buttons": bool(animal["two_buttons"]),
+        "interval_days": animal["interval_days"],
         "status": "HUNGRY" if st.hungry else "FED",
         "last_fed": fed, "last_fed_text": feeding.format_time(fed, tz) if fed else None,
         "last_refused": refused if st.refused_is_newer else None,
         "last_refused_text": feeding.format_time(refused, tz) if st.refused_is_newer else None,
+        "last_care_type": latest[0] if latest else None, "last_care": latest[1] if latest else None,
         "due_text": feeding.format_date(st.due) if st.due and not daily else None,
     }
 
@@ -208,8 +212,7 @@ def animal_form() -> dict:
     interval = request.form.get("interval_days", type=int)
     if not 1 <= len(name) <= 40 or interval is None or not 1 <= interval <= 365:
         abort(400, "Enter a name (up to 40 characters) and an interval of 1 to 365 days.")
-    values = dict(name=name, interval_days=interval, two_buttons=int(request.form.get("buttons") == "2"),
-                  sex=request.form.get("sex", ""))
+    values = dict(name=name, interval_days=interval, sex=request.form.get("sex", ""))
     values["bred"] = request.form.get("bred", "")
     if values["sex"] not in SEXES or values["bred"] not in BRED:
         abort(400, "Choose sex and origin from their lists.")
@@ -749,13 +752,54 @@ def create_app(database: str) -> Flask:
             tags=con.execute("SELECT * FROM tags ORDER BY animal_id IS NOT NULL, mac").fetchall(),
             animals=active_animals())
 
+    @app.get("/tags/add")
+    def add_tag():
+        job = flasher.job()
+        tag = get_db().execute("SELECT * FROM tags WHERE mac = ?", (job.get("mac"),)).fetchone()
+        return render_template("tag_add.html", job=job, tag=tag, ready=flasher.ready(), found=flasher.plugged_in(),
+                               boards=flasher.BOARDS, wifi=flasher.load_wifi(database), animals=active_animals())
+
+    @app.post("/tags/add")
+    def flash_tag():
+        port, board = request.form.get("port"), request.form.get("board")
+        wifi = flasher.load_wifi(database)
+        if board not in flasher.BOARDS or port not in [b["port"] for b in flasher.plugged_in()]:
+            abort(400, "That tag isn't plugged in any more.")
+        if not wifi:
+            abort(400, "Enter the WiFi details first.")
+        if not flasher.start(port, board, dict(wifi, host=f"{socket.gethostname()}.local")):
+            flash("Another tag is being flashed. Wait for it to finish.")
+        return redirect(url_for("add_tag"))
+
+    @app.post("/tags/wifi")
+    def tag_wifi():
+        name, password, saved = request.form.get("ssid", ""), request.form.get("password", ""), flasher.load_wifi(database)
+        if not password and saved and saved["ssid"] == name:
+            password = saved["pass"]
+        if not 1 <= len(name.encode()) <= 32 or (password and not 8 <= len(password.encode()) <= 63):
+            abort(400, "Enter the network name, and a password of 8 to 63 characters (or none for an open network).")
+        flasher.save_wifi(database, name, password)
+        flasher.clear()
+        flash("WiFi saved.")
+        return redirect(url_for("add_tag"))
+
     @app.post("/tags/<mac>")
     def assign_tag(mac):
         con = get_db()
         if not con.execute("UPDATE tags SET animal_id = ? WHERE mac = ?", (active_animal_id(), mac)).rowcount:
             abort(404)
         con.commit()
+        flasher.clear()
         flash("Saved. The tag updates at its next check-in.")
+        return redirect(url_for("tags"))
+
+    @app.post("/tags/<mac>/remove")
+    def remove_tag(mac):
+        con = get_db()
+        if not con.execute("DELETE FROM tags WHERE mac = ?", (mac,)).rowcount:
+            abort(404)
+        con.commit()
+        flash("Tag removed.")
         return redirect(url_for("tags"))
 
     @app.get("/cameras")

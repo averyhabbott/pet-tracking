@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Add a tag{% endblock %}
+{% block head %}{% if job.state == 'running' %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
+{% block body %}
+<header class="title"><h1>Add or update a tag</h1></header>
+{% if job.state == 'running' %}
+<div class="panel" role="status"><p><b>{{ job.step }}{% if job.percent is not none %}: {{ job.percent }}%{% endif %}</b></p>
+<progress{% if job.percent is not none %} value="{{ job.percent }}" max="100"{% endif %}></progress>
+<p class="soft">This takes about a minute. Keep the tag plugged in.</p></div>
+{% else %}
+{% if job.state == 'done' %}
+<div class="panel"><p><b>The tag is ready.</b> It has the new firmware and is talking to the Pi.</p>
+{% if tag %}<form method="post" action="{{ url_for('assign_tag', mac=tag.mac) }}" class="fields">
+<label>Which animal is it for? <select name="animal_id"><option value="">Unassigned</option>
+{% for a in animals %}<option value="{{ a.id }}"{% if a.id == tag.animal_id %} selected{% endif %}>{{ a.name }}</option>{% endfor %}</select></label>
+<button class="primary">Save</button></form>
+<p class="soft">Then press the wheel on the tag and choose "Check in now", or wait for its next check-in. It can move to any USB power supply.</p>{% endif %}</div>
+{% elif job.state == 'failed' %}<p class="notice warn">{{ job.error }}</p>{% endif %}
+{% if not ready %}<p class="notice warn">The Pi isn't set up to flash tags yet. Run <b>bash server/install.sh</b> on it.</p>
+{% elif not wifi %}<p>First, enter the WiFi network the tags should use.</p>
+{% else %}
+{% for b in found %}
+<form method="post" action="{{ url_for('flash_tag') }}" class="card row">
+<input type="hidden" name="port" value="{{ b.port }}">
+<div><strong>Tag on USB</strong><br><span class="soft">{{ b.port }}</span></div>
+<label>Screen size <select name="board">{% for key, size in boards.items() %}<option value="{{ key }}"{% if key == b.board %} selected{% endif %}>{{ size }}</option>{% endfor %}</select></label>
+<button class="primary">Flash</button>
+</form>
+{% else %}<p>Plug the tag into one of the Pi's USB ports, then <a href="{{ url_for('add_tag') }}">check again</a>. Use a cable that carries data; some only charge.</p>
+{% endfor %}
+<p class="soft">Flashing a tag that's already in use keeps its animal and any presses it hasn't sent yet.</p>
+{% endif %}
+<details{% if not wifi or job.state == 'failed' %} open{% endif %}><summary>WiFi for tags{% if wifi %}: {{ wifi.ssid }}{% endif %}</summary>
+<form method="post" action="{{ url_for('tag_wifi') }}" class="fields">
+<label>Network name (2.4 GHz) <input name="ssid" maxlength="32" required value="{{ wifi.ssid if wifi }}"></label>
+<label>Password <input name="password" type="password" maxlength="63" autocomplete="off" placeholder="{{ 'Saved. Type to change it.' if wifi }}"></label>
+<button>Save</button></form>
+<p class="soft">Tags get these when they're flashed. A tag already in use needs flashing again to change them.</p></details>
+{% endif %}
+{% endblock %}
