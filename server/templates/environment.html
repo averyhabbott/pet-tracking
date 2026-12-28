@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Environment{% endblock %}
-{% block head %}<meta http-equiv="refresh" content="60">{% endblock %}
+{% block refresh %}60{% endblock %}
 {% block body %}
 <header class="title"><span class="links"><a class="button" href="{{ url_for('find_sensor') }}">Add a sensor</a></span></header>
 {% if sensors %}<div class="envs">{% include "_environment.html" %}</div>

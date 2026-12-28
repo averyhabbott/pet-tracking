@@ -197,6 +197,10 @@ class Web(unittest.TestCase):
         self.assertNotIn(b"Noodle</h2>", self.c.get("/").data)
         self.assertIn("Fed \u00b7 Thu Jan 1, 12:00 PM", self.c.get("/animals/1").text)
 
+    def main(self, path):
+        """A page without the top bar, which lists animals on every page."""
+        return self.c.get(path).text.split("<main>")[1]
+
     def test_pages_forms_and_escaping(self):
         self.add("<b>x</b>", 1)
         self.c.post("/animals/1/log", data=dict(type="fed"))
@@ -214,7 +218,8 @@ class Web(unittest.TestCase):
     def test_home_tile_details(self):
         self.c.post("/animals", data=dict(name="Noodle", interval_days=7, full_name="Sir Noodle", morph="Ghost", sex="Male"))
         page = self.c.get("/").text
-        self.assertIn("<b>1</b> animal &middot; <b>1</b> to feed", page)
+        self.assertIn('aria-label="Feeding: 1 due"', page)
+        self.assertIn('aria-label="Maintenance: none due"', page)
         self.assertIn("Sir Noodle \u00b7 Ghost", page)
         self.assertIn("No feedings yet", page)
         self.log("weight", grams="1024")
@@ -281,14 +286,33 @@ class Web(unittest.TestCase):
 
     def test_only_a_full_clean_resets_the_reminder(self):
         self.c.post("/animals", data=dict(name="Noodle", interval_days=7, clean_days=30, weigh_days=10))
-        self.assertIn("<b>1</b> to clean", self.c.get("/").text)
+        self.assertIn("Maintenance: 1 due", self.c.get("/").text)
         self.log("clean", "2025-11-22T12:00", detail="Full clean")  # 40 days ago
         self.assertIn("Clean: 10d overdue", self.c.get("/").text)
         self.log("clean", detail="Water bowl")
         self.assertIn("Clean: 10d overdue", self.c.get("/").text)
         self.log("clean", detail="Full clean")
-        self.assertNotIn("to clean", self.c.get("/").text)
+        self.assertIn("Maintenance: none due", self.c.get("/").text)
         self.assertEqual(self.log("clean", detail="Nope"), 400)
+
+    def test_maintenance_for_several_animals(self):
+        for name in ("Ann", "Bob"):
+            self.add(name)
+        self.assertEqual(self.c.post("/maintenance", data=dict(animal=1, detail="Nope")).status_code, 400)
+        self.assertEqual(self.c.post("/maintenance", data=dict(animal=[1, 2], detail="Spot clean")).status_code, 302)
+        self.assertIn("Spot clean", self.main("/history?animal=2"))
+
+    def test_shed_stages_last_until_the_shed(self):
+        self.add()
+        self.log("shed", "2025-11-22T12:00", detail="Good shed")
+        self.assertIn("Shedding: none", self.c.get("/").text)
+        self.log("shed", "2025-12-30T12:00", detail="In shed")
+        page = self.c.get("/").text
+        self.assertIn("Shedding: 1", page)
+        self.assertIn("In shed, day 3", page)
+        self.assertIn('value="Good shed" required checked', self.c.get("/log/shed?animal=1").text)
+        self.log("shed", detail="Good shed")
+        self.assertIn("Shedding: none", self.c.get("/").text)
 
     def test_feeding_several_at_once(self):
         for name in ("Ann", "Bob", "Cat"):
@@ -297,7 +321,7 @@ class Web(unittest.TestCase):
         self.c.post("/feeding", data=dict(animal=[1, 3, 3]))
         page = self.c.get("/feeding").text  # shows the notice too
         self.assertIn("Feeding logged for Ann, Cat.", page)
-        page = self.c.get("/feeding").text
+        page = self.main("/feeding")
         self.assertIn("Bob", page)
         self.assertNotIn("Ann", page)
         self.assertIn("Ann", self.c.get("/feeding?days=7").text)
@@ -354,11 +378,11 @@ class Web(unittest.TestCase):
         self.assertEqual(send(b"<svg>").status_code, 400)
         self.assertEqual(send().status_code, 400)
         self.assertEqual(send(jpeg(1), b"<svg>").status_code, 400)  # all or nothing
-        self.assertEqual(self.c.get("/animals/1/photos").text.count("<img"), 0)
+        self.assertEqual(self.main("/animals/1/photos").count("<img"), 0)
         self.assertEqual(send(jpeg(1), jpeg(2)).status_code, 302)
         self.assertEqual(send(jpeg(3), batch=1).status_code, 204)
         send(jpeg(3))  # the same photo again isn't added twice
-        self.assertEqual(self.c.get("/animals/1/photos").text.count("<img"), 3)
+        self.assertEqual(self.main("/animals/1/photos").count("<img"), 3)
         self.assertEqual(len(list(folder.iterdir())), 3)
         first = shown()  # the first photo stays the highlight until another is picked
         self.assertIn("3 photos", self.c.get("/animals/1").text)
@@ -387,7 +411,7 @@ class Web(unittest.TestCase):
         con.close()
         db.init(path)
         db.init(path)
-        self.assertEqual(self.c.get("/animals/1/photos").text.count("<img"), 1)
+        self.assertEqual(self.main("/animals/1/photos").count("<img"), 1)
 
     def test_cameras_follow_their_animal(self):
         self.add()

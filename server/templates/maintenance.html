@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% block title %}Maintenance{% endblock %}
+{% block body %}
+<header class="title"><h1>Maintenance</h1><p>Log one job for several animals</p></header>
+{% if animals %}
+<form method="post" class="panel feedlist">
+<div class="job">
+<label>What was done <select name="detail">{% for t in types %}<option>{{ t }}</option>{% endfor %}</select></label>
+<label>Notes <input name="notes" maxlength="500" placeholder="Optional"></label>
+</div>
+<label class="pick all"><input type="checkbox" id="all"> <b>Select all</b></label>
+{% for a in animals %}
+<label class="pick"><input type="checkbox" name="animal" value="{{ a.id }}">{{ ui.thumb(a.photo, a.name) }}<b>{{ a.name }}</b>
+{% if a.task.due %}<span class="soft{% if a.task.state == 'overdue' %} late{% endif %}">Full clean {{ a.task.text }}</span>{% endif %}</label>
+{% endfor %}
+<div class="bar"><button class="primary">Log it</button><span class="soft">Logged as done now.</span></div>
+</form>
+<script src="{{ url_for('static', filename='pick.js') }}"></script>
+{% else %}<p>No animals yet. <a href="{{ url_for('animals') }}">Add one</a>.</p>{% endif %}
+{% endblock %}

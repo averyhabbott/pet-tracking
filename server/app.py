@@ -88,7 +88,7 @@ def tile(animal, now: int) -> dict:
              weight=care.grams(weight["grams"]) if weight else None,
              ate=days_ago(a["last_fed"]), refused=days_ago(a["last_refused"]),
              tasks=care.tasks(get_db(), animal, now, flip, tz))
-    a["feed"] = a["tasks"][0]
+    a["feed"], a["stage"] = a["tasks"][0], a["tasks"][3].get("stage")
     a["chips"] = [t for t in a["tasks"][1:] if care.needs(t)]
     return a
 
@@ -288,6 +288,10 @@ def create_app(database: str) -> Flask:
             if con is not None:
                 con.close()
 
+    @app.context_processor
+    def top_bar():
+        return {"due_lists": lambda: care.due_lists(get_db(), active_animals(), int(time.time()), *rules())}
+
     @app.before_request
     def same_site_only():
         # Stops other websites from submitting forms to this server.
@@ -357,9 +361,6 @@ def create_app(database: str) -> Flask:
         saved = backup.last_success(database)
         late = saved is not None and now - saved > BACKUP_LATE
         return render_template("dashboard.html", animals=animals,
-                               to_feed=sum(a["status"] == "HUNGRY" for a in animals),
-                               to_clean=sum(care.needs(a["tasks"][1]) for a in animals),
-                               to_weigh=sum(care.needs(a["tasks"][2]) for a in animals),
                                backup_late=feeding.format_time(saved, rules()[1]) if late else None)
 
     @app.post("/animals/<int:animal_id>/log")
@@ -412,6 +413,28 @@ def create_app(database: str) -> Flask:
         flash(f"Feeding logged for {', '.join(names)}.")
         return redirect(url_for("feeding_list"))
 
+    @app.route("/maintenance", methods=["GET", "POST"])
+    def maintenance():
+        con, now, types = get_db(), int(time.time()), care.TYPES["clean"]
+        if request.method == "GET":
+            rows = [dict(a, task=care.tasks(con, a, now, *rules())[1]) for a in active_animals()]
+            rows.sort(key=lambda a: (not care.needs(a["task"]), a["task"]["due"] or date.max))
+            return render_template("maintenance.html", animals=rows, types=types)
+        detail, notes, names = request.form.get("detail"), text_field("notes", 500), []
+        if detail not in types:
+            abort(400, "Choose a type from the list.")
+        for animal_id in dict.fromkeys(request.form.getlist("animal", type=int)):
+            animal = find_animal(animal_id)
+            if animal and not animal["retired_at"]:
+                con.execute("INSERT INTO care (animal_id, at, kind, detail, notes) VALUES (?, ?, 'clean', ?, ?)",
+                            (animal_id, now, detail, notes))
+                names.append(animal["name"])
+        if not names:
+            abort(400, "Tick at least one animal.")
+        con.commit()
+        flash(f"{detail} logged for {', '.join(names)}.")
+        return redirect(url_for("maintenance"))
+
     @app.get("/calendar")
     def calendar():
         flip, tz = rules()
@@ -451,7 +474,10 @@ def create_app(database: str) -> Flask:
         _, tz = rules()
         at = entry["at"] if entry else int(time.time())
         return render_template("log.html", kind=kind, animal=animal, entry=entry, kinds=care.KINDS,
-                               types=care.TYPES.get(kind), animals=active_animals(),
+                               types=care.TYPES.get(kind), sheds={**care.SHED_STAGES, **care.SHEDS},
+                               stage=None if kind != "shed" else entry["detail"] if entry else
+                               care.next_stage(get_db(), animal["id"] if animal else None),
+                               animals=active_animals(),
                                at=feeding.local(at, tz).strftime("%Y-%m-%dT%H:%M"),
                                latest=feeding.local(int(time.time()), tz).strftime("%Y-%m-%dT%H:%M"))
 

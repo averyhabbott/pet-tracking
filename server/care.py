@@ -11,9 +11,13 @@ import feeding
 
 # How each kind reads once logged, and the group that sets its icon and color.
 KINDS = {"fed": ("Fed", "feed"), "refused": ("Refused food", "feed"), "shed": ("Shed", "shed"),
-         "clean": ("Cleaned", "clean"), "weight": ("Weighed", "weight"), "note": ("Note", "note")}
-FULL_CLEAN = "Full clean"  # the only cleaning that resets the reminder
-TYPES = {"clean": (FULL_CLEAN, "Spot clean", "Water bowl"), "shed": ("Good shed", "Partial shed", "Stuck shed")}
+         "clean": ("Maintenance", "clean"), "weight": ("Weighed", "weight"), "note": ("Note", "note")}
+FULL_CLEAN = "Full clean"  # the only maintenance that resets the reminder
+# Before a shed. The animal stays in the stage, and isn't handled, until a finished shed is logged.
+SHED_STAGES = {"Pre-shed": "Dull skin, pink belly, behavior change", "In shed": "Eyes blue, the shed is under way"}
+SHEDS = {"Good shed": "Came off clean, in one piece", "Partial shed": "Came off in pieces",
+         "Stuck shed": "Some skin is still on"}
+TYPES = {"clean": (FULL_CLEAN, "Spot clean", "Water bowl"), "shed": (*SHED_STAGES, *SHEDS)}
 GROUP_AT = 3  # this many of one kind in a row fold into one line of the history
 
 ENTRIES = """
@@ -112,6 +116,22 @@ def reminder(kind: str, label: str, last: date | None, every: int | None, today:
     return task
 
 
+def shedding(con, animal_id: int) -> tuple[str, int] | None:
+    """The stage of a shed that hasn't been finished, and when that stage was first logged."""
+    marks = ", ".join("?" * len(SHED_STAGES))
+    done = con.execute(f"SELECT COALESCE(MAX(at), 0) FROM care WHERE animal_id = ? AND kind = 'shed' "
+                       f"AND detail NOT IN ({marks})", (animal_id, *SHED_STAGES)).fetchone()[0]
+    row = con.execute("SELECT detail FROM care WHERE animal_id = ? AND kind = 'shed' AND at > ? "
+                      "ORDER BY at DESC, id DESC LIMIT 1", (animal_id, done)).fetchone()
+    return row and (row["detail"], con.execute("SELECT MIN(at) FROM care WHERE animal_id = ? AND kind = 'shed' "
+                                               "AND at > ? AND detail = ?", (animal_id, done, row["detail"])).fetchone()[0])
+
+
+def next_stage(con, animal_id: int | None) -> str:
+    """The shed type the log form starts on: whatever usually comes next."""
+    return "Good shed" if ((animal_id and shedding(con, animal_id)) or ("",))[0] == "In shed" else "In shed"
+
+
 def tasks(con, animal, now: int, flip, tz) -> list[dict]:
     """Feeding, cleaning and weighing reminders, then the last shed."""
     def last(kind, detail=None):
@@ -122,9 +142,14 @@ def tasks(con, animal, now: int, flip, tz) -> list[dict]:
     today = feeding.local(now, tz).date()
     fed = db.last_event(con, animal["id"], "fed")
     hungry = feeding.status(now, fed, None, animal["interval_days"], flip, tz).hungry
-    shed = last("shed")
+    shed = con.execute(f"SELECT MAX(at) FROM care WHERE animal_id = ? AND kind = 'shed' AND detail NOT IN "
+                       f"({', '.join('?' * len(SHED_STAGES))})", (animal["id"], *SHED_STAGES)).fetchone()[0]
+    shed = feeding.local(shed, tz).date() if shed else None
     task = reminder("shed", "Shed", shed, None, today)
     task["text"] = f"Shed {ago((today - shed).days)}" if shed else "None logged"
+    if stage := shedding(con, animal["id"]):
+        task["stage"], task["day"] = stage[0], (today - feeding.local(stage[1], tz).date()).days + 1
+        task["text"] = f"{stage[0]}, day {task['day']}"
     return [reminder("fed", "Feeding", feeding.local(fed, tz).date() if fed else None, animal["interval_days"],
                      today, ready=hungry),
             reminder("clean", "Full clean", last("clean", FULL_CLEAN), animal["clean_days"], today),
@@ -133,6 +158,28 @@ def tasks(con, animal, now: int, flip, tz) -> list[dict]:
 
 def needs(task: dict) -> bool:
     return task["state"] in ("due", "overdue")
+
+
+def due_lists(con, animals, now: int, flip, tz) -> list[dict]:
+    """The top bar's panels: what's overdue or due by tomorrow, and who is shedding."""
+    today = feeding.local(now, tz).date()
+    panels = [{"kind": kind, "group": KINDS[kind][1], "title": title, "rows": [], "count": 0, "overdue": False}
+              for kind, title in (("fed", "Feeding"), ("clean", "Maintenance"), ("shed", "Shedding"), ("weight", "Weight"))]
+    by_kind = {p["kind"]: p for p in panels}
+    for animal in animals:
+        for t in tasks(con, animal, now, flip, tz):
+            p, row = by_kind[t["kind"]], {"animal": animal, "late": t["state"] == "overdue"}
+            if t["kind"] == "shed":
+                if "stage" in t:
+                    p["rows"].append(dict(row, text=t["text"], days=-t["day"]))
+                    p["count"] += 1
+            elif t["due"] and (days := (t["due"] - today).days) <= 1:
+                p["rows"].append(dict(row, text="due tomorrow" if days == 1 else t["text"], days=days))
+                p["count"] += 1
+                p["overdue"] |= row["late"]
+    for p in panels:
+        p["rows"].sort(key=lambda r: r["days"])
+    return panels
 
 
 def midnight(day: date, tz) -> int:
@@ -223,7 +270,7 @@ def charts(items: list[dict], now: int, months: int | None, tz) -> dict:
     for e in shown:
         e["dot"] = 9 + round(7 * (e["grams"] or 0) / heaviest) if e["group"] == "feed" and heaviest else 10
     rows = [{"group": g, "label": label, "marks": [e for e in shown if e["group"] == g]}
-            for g, label in (("feed", "Feeding"), ("shed", "Shed"), ("clean", "Cleaning"), ("weight", "Weight"))]
+            for g, label in (("feed", "Feeding"), ("shed", "Shed"), ("clean", "Maintenance"), ("weight", "Weight"))]
     weights = [e for e in reversed(shown) if e["kind"] == "weight"]
     growth = None
     if len(weights) >= 2:
