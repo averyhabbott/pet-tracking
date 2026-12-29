@@ -8,12 +8,15 @@
 #include "board.h"
 
 namespace {
+bool ready = false;  // awake and set up for quick updates
+
 void block(uint8_t reg, const uint8_t *data, size_t used, size_t len, uint8_t fill) {
   digitalWrite(PIN_CS, LOW);
   digitalWrite(PIN_DC, LOW);
   SPI.transfer(reg);
   digitalWrite(PIN_DC, HIGH);
-  for (size_t i = 0; i < len; i++) SPI.transfer(i < used ? data[i] : fill);
+  if (used) SPI.writeBytes(data, used);
+  for (size_t i = used; i < len; i++) SPI.transfer(fill);
   digitalWrite(PIN_CS, HIGH);
 }
 
@@ -97,12 +100,13 @@ void setup_panel(bool fast) {
 
 bool refresh(const uint8_t *image, const uint8_t *old) {
   constexpr size_t bytes = NATIVE_W / 8 * NATIVE_H;
-  setup_panel(old != nullptr);
+  if (!old || !ready) setup_panel(old != nullptr);
   block(0x10, old, old ? bytes : 0, bytes, 0xFF);
   block(0x13, image, bytes, bytes, 0xFF);
   send(0x17, {0xA5});
   const bool ok = waitBusy(LOW, 1000) && waitBusy(HIGH, 30000);
-  if (ok) send(0x07, {0xA5});
+  ready = ok && old;
+  if (ok && !old) send(0x07, {0xA5});
   return ok;
 }
 }  // namespace
@@ -116,8 +120,13 @@ void epdBegin() {
   pinMode(PIN_RES, OUTPUT);
   pinMode(PIN_BUSY, INPUT);
   SPI.begin(PIN_SCK, -1, PIN_MOSI, -1);
-  SPI.beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE0));
+  SPI.beginTransaction(SPISettings(10000000, MSBFIRST, SPI_MODE0));
 }
 
 bool epdShow(const uint8_t *image) { return refresh(image, nullptr); }
 bool epdShowFast(const uint8_t *image, const uint8_t *old) { return refresh(image, old); }
+
+void epdSleep() {
+  if (ready) send(0x07, {0xA5});
+  ready = false;
+}

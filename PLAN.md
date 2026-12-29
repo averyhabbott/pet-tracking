@@ -23,17 +23,17 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
 **Tag firmware (`tag/`):** built per screen size from the same source.
 - **Flashing (Avery, 2026-12-27):** plug the tag into the Pi by USB, then Settings > Tags > "Add or update a tag". The Pi builds the firmware itself with PlatformIO (`server/install.sh` sets it up), writes it, sends the WiFi details, waits for the tag to connect, then asks which animal it's for (`server/flash.py`). The screen size is guessed from the USB chip and can be changed.
 - The firmware holds no secrets. The WiFi details for tags are entered on that page and kept on the Pi in `/var/lib/pet-tracking/tag-wifi.json`, outside the database so they aren't in the backup. The tag gets them and the Pi's hostname over USB and saves them in its flash.
-- The 4.2" (Jack) was flashed with 1.4.0 this way on 2026-12-27. The 2.13" is on hold and off the tag list; it still has 1.3.1, which uses the old port 8080.
+- The 4.2" (Zuul since 2026-12-28) has 2.0.0. The 2.13" is on hold and off the tag list; it still has 1.3.1, which uses the old port 8080. The 2.13" build still compiles, but its version of the new layout has never been looked at.
 - Finds the Pi by hostname once, then remembers its IP and looks it up again only if that stops answering.
 - Joins the strongest access point, because the house has a mesh with one network name.
 - `preview_213` and `preview_42` builds print sample screens over USB for checking layouts.
 
 **Tag API:** one call, `POST /api/tag/sync`, registers the tag, checks in and sends queued presses.
-- Request: `mac`, `board`, `width`, `height`, `firmware`, `events: [{id, type, animal_id, at}]`. `type` is `fed`, `refused`, `clean` (full clean), `spot`, `water`, `shed` (good shed), `handled` or `undo`; `at` is UTC epoch seconds, or null for "now".
-- An `undo` names its entry with `undo_id` (the event `id`, if it was still queued) or `undo_type` and `undo_at`. The server removes that entry or nothing, so an undo can't hit an older feeding if the entry was already undone on the web page. Without these it removes the latest feeding or refusal.
+- Request: `mac`, `board`, `width`, `height`, `firmware`, `events: [{id, type, animal_id, at}]`. `type` is `fed`, `refused`, `clean` (full clean), `handled`, `in_shed` or `shed` (shed complete); `at` is UTC epoch seconds, or null for "now".
+- There is no undo in the API: the tag holds an entry for 5 seconds and drops it if it's undone.
 - Each event `id` must be unique per tag forever (also across reboots). Resending the same `id` is safe.
 - `animal_id` is the animal the tag was showing when pressed, so queued presses survive a reassignment.
-- Response: `server_time`, `next_wake` (the next check-in or the HUNGRY time, whichever is sooner), per-event `results`, `tz` and `flip_minutes` (so a tag can work out its status offline), and `animal` (display text and status, or null if unassigned). Drop an event from the queue once it has any result.
+- Response: `server_time`, `next_wake` (the next check-in or the HUNGRY time, whichever is sooner), per-event `results`, `tz` and `flip_minutes` (so a tag can work out its status offline), and `animal` (name, page address for the QR code, when it was last fed, cleaned and handled with each interval, whether it's in shed, and the statuses the server works out; or null if unassigned). Drop an event from the queue once it has any result.
 
 ## Modularity requirements
 - Everything is managed from the web page, and nothing is hardcoded.
@@ -48,25 +48,67 @@ A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on th
 - **Due date:** the date of the last feeding plus N days. Daily feeders use N = 1.
 - **5:00 AM flip:** on or after the due date, the display shows HUNGRY at 5:00 AM, unless a feeding was already logged that day.
   - Purpose: no false HUNGRY at 1 AM bedtime, and a 4 AM feeding skips that day's flip.
-- **Buttons:** the same on every tag (Avery, 2026-12-27). Menu = FEED, Exit = HANDLE, wheel = menu.
-  - **FEED:** logs a feeding. Buttons name the action (Feed, Handle); FED and "Handled" are what gets recorded (Avery, 2026-12-27).
-  - **HANDLE:** logs that the animal was handled (replaced MAINTENANCE, Avery, 2026-12-27).
-  - **Wheel (turn or press):** opens a menu with undo, refused food, shed (logged as a good shed), full clean (resets the cleaning reminder), spot clean, water bowl, check in now and tag info. A refusal doesn't change the due date (option C).
-  - The main screen doesn't show care entries, so those and refusals show a "logged" screen for 5 seconds. Undo names the entry it will remove ("Undo fed, 9:12 PM"). There is no long press: undo is only in the menu, where it's visible. Turn to move, press to select, Exit to go back. It closes after 30 s.
+
+## Buttons
+The same on every tag. Each on-screen label sits on the right edge beside its real button.
+- **FEED** (top, the Menu button): logs a feeding.
+- **HANDLE** (bottom, the Exit button): logs that the animal was handled.
+- **Switch** (middle, shown as a menu symbol): a spring-loaded switch that returns to center, not a wheel, though Elecrow calls it "rotary". Push it up, down or in. Any of them opens a menu with, in order:
+  - clean (resets the cleaning reminder, counts as full clean)
+  - refused food (doesn't change the due date)
+  - in shed
+  - shed complete
+  - update (formerly: check in now)
+  - tag info
+- **In the menu:** each push up or down moves one item, push in to select, Exit to go back. It closes after 30 s.
+- **Menu movement (agreed 2026-12-28):** the menu is drawn once, and a small arrow on the left points at the selected item. Only the arrow changes, with the fast redraw.
+  - One push moves one item, however far or long it's pushed, and the list wraps around at both ends. After each move the switch is ignored until the screen has redrawn and the switch is back at center (Avery, 2026-12-28).
+  - The same goes for pushing in, so you can't select an item the arrow isn't pointing at.
+  - The display is reset once when the menu opens, not before every move. Measured on the 4.2": about 0.6 s a move, 0.8 s for a press and 1.45 s for a full redraw.
+  - To test by eye on the 4.2": a shorter ink step for the arrow (about 0.2 s less), if a slightly lighter arrow is acceptable.
+- **Undo (agreed 2026-12-28):** always on the bottom button. After anything is logged, its label changes from HANDLE to UNDO and what was logged, for 5 seconds. Pressing it in that time cancels the entry; otherwise the entry is sent to the Pi and the label changes back to HANDLE.
+  - The labels: UNDO FEED, UNDO HANDLE, UNDO CLEAN, UNDO REFUSED FOOD, UNDO IN SHED, UNDO SHED COMPLETE. The FEED label never changes.
+  - The 5 seconds start once the undo label is on the screen. The bottom button is ignored until then, so a press meant for HANDLE can't cancel something by surprise.
+  - A status that changes does so at once, in the same redraw as the label, and goes back if the entry is canceled.
+  - Entries made from the menu return to the main screen. The "logged" screen goes away.
+  - NOT SENT and OFFLINE are hidden while an undo label is up, because the longest labels need that space.
+  - FEED and the switch keep working during the 5 seconds. Using one keeps and sends the first entry, and a new entry gets its own undo label. HANDLE has to wait for its label to come back.
+  - The press is saved on the tag straight away, so it's still sent after a power cut.
+  - FEED again within 60 seconds is ignored, and so is HANDLE, unless the entry was canceled. Later fixes are made on the web page; the menu has no undo.
+- **Redraws (agreed 2026-12-28):** a press uses the fast no-flash redraw, so the status and the undo label show sooner. A full redraw follows when the 5 seconds run out or the entry is canceled, to clear any traces.
+  - The fast redraw needs the picture that's on the screen now, which is lost in deep sleep. On waking, the tag draws the old screen in memory first, then applies the press.
+  - To check by eye on the 4.2": whether the fast redraw leaves traces.
 
 ## Display content
-- **Button labels:** drawn on the right edge beside the real buttons: FEED at the top, a wheel symbol in the middle, HANDLE at the bottom. NOT SENT and OFFLINE show at the bottom left.
-- **FED:** animal name; "FED"; date and time of the feeding; "Due:" date (hidden for daily feeders).
-- **HUNGRY:** animal name; "HUNGRY"; last fed date and time; last refused date and time if it's newer than the last feeding.
+**Layout (4.2", agreed 2026-12-28):**
+- **Name:** centered at the top across the full width, with a line under it just above the FEED label.
+- **Statuses:** down the left side, starting under the line, in this order. Only the status itself, no dates or other details.
+  - JUST FED, FED or HUNGRY
+  - CLEAN or DIRTY
+  - HAPPY, LONELY or IN SHED
+- HUNGRY, DIRTY, LONELY and IN SHED are white on black, so a tag that needs attention stands out from across the room.
+- **QR code:** centered top to bottom, just left of the switch symbol, about 1 inch square.
+- **NOT SENT** and **OFFLINE** show at the bottom left.
+
+**What the statuses mean:**
+- **JUST FED / FED / HUNGRY (Avery, 2026-12-28):** an animal fed less often than every 2 days is JUST FED for 48 hours after a feeding, then FED, then HUNGRY when it's due. Animals fed every day or every other day are only FED or HUNGRY. The web page still says FED for both.
+- **CLEAN / DIRTY (decided 2026-12-28):** DIRTY from 5:00 AM on the day a full clean is due.
+- **HAPPY / LONELY / IN SHED (decided 2026-12-28):** each animal gets an optional handle interval in days, set on its page.
+  - LONELY from 5:00 AM on the day handling is due, or if it was never handled; HAPPY otherwise. HANDLE resets it. With no interval it's never LONELY.
+  - IN SHED replaces both from an "in shed" entry until a "shed complete" entry. HANDLE still logs and resets the interval during a shed. If the interval ran out meanwhile, LONELY shows straight after.
+  - The web page gets a due icon for handling (a hand), like the ones for feeding and cleaning. Animals in shed are left out of it.
+  - The app and database will only have those two shed entries (the four existing "Good shed" entries become "Shed complete"). Pre-shed and the good, partial and stuck types go away.
+- **QR code (decided 2026-12-28):** opens the full animal page at `http://critterdex.local/animals/<id>`, so a pet sitter on the house WiFi can scan it. To test: an Android phone, because some may not open `.local` addresses.
 
 ## Tag behavior
+- Nothing is sent until its 5 seconds for undo are over.
 - Deep-sleeps between wakes. Wakes on:
   - a button press
   - 5:00 AM on the due date
   - a regular check-in (time sync, config changes and feedings logged elsewhere). Every 15 minutes while on USB power, set on the Settings page; lengthen it if tags move to battery.
 - Button presses made while offline are queued and sent when the tag reconnects. The tag shows NOT SENT and retries every minute for 5 minutes, then every 15 minutes.
-- WiFi work runs in the background, so buttons respond while a tag is sending. The tag shows SENDING or SYNCING until the Pi answers.
-- The same button pressed again within 60 s is ignored, so impatient presses don't log extra feedings. An undo shows on the tag at once, even offline.
+- WiFi work runs in the background, so buttons respond while a tag is sending. The tag shows SYNCING after "update" is chosen in the menu, until the Pi answers.
+- FEED or HANDLE pressed again within 60 s is ignored, so impatient presses don't log extra entries.
 - A feeding logged on the web page or another tag doesn't show on a sleeping tag until its next check-in.
 
 ## Hardware
@@ -121,7 +163,7 @@ Schematics, manuals and example code. Vendor PDFs are kept locally in `CrowPanel
 
 ## Build order
 1. Pi server: database, tag API, dashboard and settings web page. Done: installed and running on the Pi (2026-12-26).
-2. Tag firmware: display driver, buttons, WiFi, sleep/wake. Written and flashed to both boards (2026-12-26); the 4.2" has had 1.4.0 since 2026-12-27. Real presses of FED, REFUSED and undo work. Tests put off for now: a press while the Pi is offline, the 5:00 AM change to HUNGRY, and the server starting after a Pi reboot. 1.5.0 has the FEED and HANDLE buttons and moves full clean to the menu; it is written but not on the tag yet, because more layout changes are coming first (Avery, 2026-12-27).
+2. Tag firmware: display driver, buttons, WiFi, sleep/wake. Written and flashed to both boards (2026-12-26); the 4.2" has had 1.4.0 since 2026-12-27. Real presses of FED, REFUSED and undo work. Tests put off for now: a press while the Pi is offline, the 5:00 AM change to HUNGRY, and the server starting after a Pi reboot. 2.0.0 (the new layout, QR code, undo and menu) has been on the 4.2" since 2026-12-28, flashed from a PC for testing.
 3. Bring up the first tags on USB. Done (2026-12-26).
 4. Battery validation: polarity, sleep current, low-battery cutoff.
 5. Order the remaining tags, all 4.2". Buy them all in one batch to avoid hardware variation.
@@ -160,16 +202,16 @@ Goal: show live camera video, temperature and humidity, and switched outlets on 
 ## Dashboard design (decided 2026-12-27)
 Modeled on SnekLog's collection page, always dark. On the Pi since 2026-12-27. All of its data is real since the SnekLog import that day.
 - **Menu at the top:** Home, Records, Webcams, Environment, Settings. Animals, Tags, Cameras and Sensors are under Settings. Pages opened from the menu don't repeat their name as a title.
-- **Due icons:** Feeding, Maintenance, Shedding and Weight sit at the right of the menu on every page (a row under it on phones). Each has a count of what's overdue or due by tomorrow, red if anything is overdue, and opens a list that links to the log form (Avery, 2026-12-27, from SnekLog). Shedding lists who is in pre-shed or in shed, the no-handling time. Those are shed entries too, and the stage lasts until a finished shed is logged on the web page or a tag. The plus at the far right opens the log form. The Feeding and Maintenance headers open pages that log several animals at once.
+- **Due icons:** Feeding, Maintenance, Shedding, Weight and Handling sit at the right of the menu on every page (a row under it on phones). Each has a count of what's overdue or due by tomorrow, red if anything is overdue, and opens a list that links to the log form (Avery, 2026-12-27, from SnekLog). Shedding lists who is in shed, the no-handling time, which lasts until "Shed complete" is logged on the web page or a tag. The plus at the far right opens the log form. The Feeding and Maintenance headers open pages that log several animals at once.
 - **Custom reminders** (Avery, 2026-12-27): `server/reminders.py`. A title, a category (Maintenance, Health, Supplies, Other), one or more animals or none, a first due date, an optional repeat in days, weeks or months, an optional heads-up some days before, and a note. They're on a tab under Records and on each animal's page, and show under a bell in the menu and on the calendar.
   - The heads-up (blue) is cleared on its own and doesn't move the due date. From the due date it's red until it's completed or skipped; both go in the history and start the next round from that day. It can be completed early but not skipped early.
   - Several animals get a reminder each, so their dates stay separate. These replaced the short-lived list of maintenance jobs.
   - Only the first due date is stored (`reminders` table). Later ones are worked out from the latest entry in `reminder_log`, so removing a mistaken entry from the history puts the reminder back.
 - **Home:** one tile per animal with photo, sex, weight, name, full name and morph, status, last fed and due date. Hungry animals first. Four across on a PC, two on a phone. Only Feed is on the tile; Refused and Undo are on the animal's page.
-  - Tiles also show cleaning and weighing when they're due, and pre-shed or in shed. The Feeding list page (opened from the Feeding panel's header) groups what's due by food and logs several animals at once.
+  - Tiles also show cleaning, weighing and handling when they're due, and in shed. The Feeding list page (opened from the Feeding panel's header) groups what's due by food and logs several animals at once.
 - **Animal page:** facts, a status card each for feeding, full clean, weight, shed and handling, Feed/Refused/Undo with the usual meal, live camera, sensors, a timeline, a weight chart, custom reminders and history.
 - **Records:** a month calendar (logged, due, overdue, and likely repeats) the full history with filters, and custom reminders.
-- **Care records:** cleaning, weights, sheds, handling and notes are in the `care` table; feedings stay in `events`, and an undo from a tag names the exact entry it removes. Any entry can be added, edited or removed with a date and time. Only a "Full clean" resets the cleaning reminder. Cleaning is now called Maintenance (Avery, 2026-12-27). Handling has no reminder. SnekLog had none logged, so none was imported.
+- **Care records:** cleaning, weights, sheds, handling and notes are in the `care` table; feedings stay in `events`, and an undo from a tag names the exact entry it removes. Any entry can be added, edited or removed with a date and time. Only a "Full clean" resets the cleaning reminder. Cleaning is now called Maintenance (Avery, 2026-12-27). Handling has an optional interval (2026-12-28). SnekLog had none logged, so none was imported.
 - **Usual meal:** each animal has one, and Feed on a tag or the web page logs it.
 - **Left out of SnekLog's features:** clutches, reports and cage cards, shopping list, medications (Avery, 2026-12-27: leave alone for now; a Health reminder covers simple cases).
 - **Webcams:** every camera live and muted; tap one for high quality. go2rtc serves the player (`server/video/embed.html`), which the dashboard shows in a frame. A browser set to block all autoplay, muted video included, shows "No video from this camera"; allow autoplay for the site (found in Firefox, 2026-12-27).

@@ -1,10 +1,12 @@
 // Pet feeding tag. Wakes on a button or a timer, talks to the Pi, updates the
 // e-paper and goes back to deep sleep. Everything about the animal comes from the Pi.
 //
-//   Menu           log a feeding
-//   Exit           log maintenance (a full clean)
-//   Wheel          open the menu: undo, refused, shed, other cleaning, check in now, tag info
-//                  (turn to move, press to select, Exit to go back)
+//   Menu     log a feeding
+//   Exit     log handling; for 5 seconds after anything is logged, undo it instead
+//   Switch   open the menu: clean, refused food, in shed, shed complete, update, tag info
+//            (up and down to move, in to select, Exit to go back)
+//
+// An entry is sent once its 5 seconds are up, so an undone one never leaves the tag.
 //
 // WiFi details arrive over USB when the Pi flashes the tag (server/flash.py), as one line:
 //   SETUP {"ssid": ..., "pass": ..., "host": ...}
@@ -25,38 +27,38 @@
 #include "epd.h"
 #include "screens.h"
 
-constexpr char FIRMWARE[] = "1.5.0";
+constexpr char FIRMWARE[] = "2.0.0";
 constexpr uint16_t SERVER_PORT = 80;
 constexpr time_t CLOCK_VALID = 1767225600;  // 2026-01-01; anything earlier means "not set"
 constexpr uint32_t MENU_TIMEOUT_MS = 30000;
+constexpr uint32_t CENTERED_MS = 50;          // the switch counts as back at center after this long
 constexpr uint32_t AWAKE_MS = 2000;           // stay up this long after the last activity
 constexpr uint32_t STUCK_BUTTON_MS = 10000;   // sleep anyway if a button stays down
-constexpr uint32_t NOTICE_MS = 5000;          // how long "logged" stays on screen
+constexpr uint32_t UNDO_MS = 5000;            // how long an entry can be undone
 constexpr uint32_t SETUP_MS = 5 * 60 * 1000;  // a tag with no WiFi details waits this long for them
+constexpr int JUST_FED_DAYS = 2;              // JUST FED this long, if it eats less often than this
 constexpr int REPEAT_SECONDS = 60;            // the same button again this soon is not a new event
 constexpr int BUTTONS[] = {PIN_FED, PIN_HANDLED, PIN_UP, PIN_DOWN, PIN_SELECT};
 // Outages are usually short, so retry each minute at first, then every 15 minutes.
 constexpr uint32_t QUICK_RETRIES = 5, QUICK_RETRY_SECONDS = 60, RETRY_SECONDS = 15 * 60;
 constexpr size_t MAX_QUEUE = 40;
 
+// Something that has to be done every so many days.
+struct Timer {
+  int64_t last;  // 0 = never
+  int32_t days;  // 0 = no schedule, so it's never due
+};
 // Saved in flash, so both survive a power cut.
 struct State {
   uint32_t version;
-  bool synced;    // has ever heard from the server
+  bool synced;  // has ever heard from the server
   bool assigned;
+  bool inShed;
   int32_t animalId;
-  int32_t intervalDays;
   int32_t flipMinutes;
-  int64_t lastFed;
-  int64_t lastRefused;
-  int64_t lastCare;
-  char lastCareType[8];  // clean, spot, water, shed or handled
-  bool canRevert;  // the ones below are from before the last press, for showing an undo at once
-  int64_t previousFed;
-  int64_t previousRefused;
-  int64_t previousCare;
-  char previousCareType[8];
+  Timer feed, clean, handle;
   char name[84];
+  char url[96];
   char tz[64];
 };
 struct Event {
@@ -64,12 +66,8 @@ struct Event {
   char type[8];
   int32_t animalId;
   int64_t at;  // 0 = unknown; below CLOCK_VALID = seconds on the unset clock
-  // For an undo, the entry to remove. The id is only set if that entry is still waiting here.
-  char undoId[24];
-  char undoType[8];
-  int64_t undoAt;
 };
-constexpr uint32_t STATE_VERSION = 3;
+constexpr uint32_t STATE_VERSION = 4;
 
 // Where to connect. Sent by the Pi over USB and saved in flash.
 struct Setup {
@@ -78,17 +76,12 @@ struct Setup {
   char host[64];
 } wifi;
 
-// Everything a press can log, and how the tag words it.
+// Everything a press can log, and the bottom button's label while it can be undone.
 struct Kind {
-  const char *type, *undo, *logged;
+  const char *type, *undo;
 };
-constexpr Kind KINDS[] = {{"fed", "Undo fed", "Feeding logged"},
-                          {"refused", "Undo refused", "Refusal logged"},
-                          {"clean", "Undo clean", "Full clean logged"},
-                          {"spot", "Undo spot", "Spot clean logged"},
-                          {"water", "Undo water", "Water bowl logged"},
-                          {"shed", "Undo shed", "Shed logged"},
-                          {"handled", "Undo handled", "Handling logged"}};
+constexpr Kind FED{"fed", "UNDO FEED"}, HANDLED{"handled", "UNDO HANDLE"}, CLEANED{"clean", "UNDO CLEAN"},
+    REFUSED{"refused", "UNDO REFUSED FOOD"}, IN_SHED{"in_shed", "UNDO IN SHED"}, SHED{"shed", "UNDO SHED COMPLETE"};
 
 State state;
 Event queue[MAX_QUEUE];
@@ -102,8 +95,13 @@ RTC_DATA_ATTR int64_t lastSync = 0;   // when the last good sync finished
 RTC_DATA_ATTR int32_t signalDbm = 0;  // WiFi signal at the last connection
 
 bool syncing = false;    // a sync is running in the background
-uint32_t noticeAt = 0;   // when the "logged" screen went up; 0 if it isn't showing
-bool announced = false;  // show on screen that it is running (someone pressed a button)
+bool announced = false;  // show on screen that it is running (someone asked for it)
+
+// The entry that can still be undone. It's the last one in the queue and isn't sent yet. After a power
+// cut nothing is held, so it's sent like any other.
+const Kind *held = nullptr;
+uint32_t heldAt = 0;   // when its undo label was on screen
+State beforeHeld;      // what to go back to
 
 time_t now() { return time(nullptr); }
 // WiFi.macAddress() reads as zeros until WiFi has started.
@@ -114,15 +112,6 @@ String macAddress() {
   snprintf(s, sizeof s, "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
   return s;
 }
-
-const Kind &kindOf(const char *type) {
-  for (const Kind &k : KINDS) {
-    if (!strcmp(k.type, type)) return k;
-  }
-  return KINDS[0];
-}
-
-bool isCare(const char *type) { return strcmp(type, "fed") && strcmp(type, "refused") && strcmp(type, "undo"); }
 
 bool clockSet() { return now() >= CLOCK_VALID; }
 
@@ -155,12 +144,12 @@ void load() {
   }
 }
 
-// --- Feeding rules (same as server/feeding.py, for use while offline) ------
-time_t dueTime() {
-  time_t fed = state.lastFed;
+// --- Rules (same as server/care.py, for use while offline) -----------------
+time_t dueTime(const Timer &timer) {
+  const time_t last = timer.last;
   tm t;
-  localtime_r(&fed, &t);
-  t.tm_mday += state.intervalDays;
+  localtime_r(&last, &t);
+  t.tm_mday += timer.days;
   t.tm_hour = state.flipMinutes / 60;
   t.tm_min = state.flipMinutes % 60;
   t.tm_sec = 0;
@@ -168,37 +157,33 @@ time_t dueTime() {
   return mktime(&t);
 }
 
-bool hungry() { return !state.lastFed || (clockSet() && now() >= dueTime()); }
+bool isDue(const Timer &t) { return t.days && (!t.last || (clockSet() && now() >= dueTime(t))); }
+
+Status statusOf(const Timer &t, const char *fine, const char *due) {
+  // Without the time, only something done since the tag started is known to be fine.
+  if (!clockSet() && t.days && (!t.last || t.last >= CLOCK_VALID)) return {nullptr, false};
+  return isDue(t) ? Status{due, true} : Status{fine, false};
+}
+
+void fillStatuses(Status (&s)[3]) {
+  const bool justFed = state.feed.days > JUST_FED_DAYS && now() - state.feed.last < JUST_FED_DAYS * 86400;
+  s[0] = statusOf(state.feed, justFed ? "JUST FED" : "FED", "HUNGRY");
+  s[1] = statusOf(state.clean, "CLEAN", "DIRTY");
+  s[2] = state.inShed ? Status{"IN SHED", true} : statusOf(state.handle, "HAPPY", "LONELY");
+}
 
 void applyLocally(const Event &e) {
   if (!state.assigned || e.animalId != state.animalId) return;
-  if (!strcmp(e.type, "undo")) {
-    if (!state.canRevert) return;  // only the server knows what to go back to
-    state.lastFed = state.previousFed;
-    state.lastRefused = state.previousRefused;
-    state.lastCare = state.previousCare;
-    strlcpy(state.lastCareType, state.previousCareType, sizeof state.lastCareType);
-    state.canRevert = false;
-    return;
-  }
-  state.canRevert = true;
-  state.previousFed = state.lastFed;
-  state.previousRefused = state.lastRefused;
-  state.previousCare = state.lastCare;
-  strlcpy(state.previousCareType, state.lastCareType, sizeof state.previousCareType);
-  if (!strcmp(e.type, "fed")) {
-    state.lastFed = e.at ? e.at : now();
-    state.lastRefused = 0;
-  } else if (!strcmp(e.type, "refused")) {
-    state.lastRefused = e.at ? e.at : now();
-  } else if (isCare(e.type)) {
-    state.lastCare = e.at ? e.at : now();
-    strlcpy(state.lastCareType, e.type, sizeof state.lastCareType);
-  }
+  const auto is = [&e](const Kind &k) { return !strcmp(e.type, k.type); };
+  const int64_t at = e.at ? e.at : now();
+  if (is(FED)) state.feed.last = at;
+  if (is(CLEANED)) state.clean.last = at;
+  if (is(HANDLED)) state.handle.last = at;
+  if (is(IN_SHED)) state.inShed = true;
+  if (is(SHED)) state.inShed = false;
 }
 
 void render(bool quick = false) {
-  noticeAt = 0;
   if (!wifi.ssid[0]) {
     showMessage("New tag", "Plug it into the Pi by USB,", "then open Settings > Tags", "on the web page.");
     return;
@@ -207,37 +192,18 @@ void render(bool quick = false) {
     showMessage("New tag", macAddress().c_str(), "Assign it on the web page,", "then press the top button.");
     return;
   }
-  const bool fedOnUnsetClock = state.assigned && state.lastFed > 0 && state.lastFed < CLOCK_VALID;
-  if (!state.synced || (!clockSet() && !fedOnUnsetClock)) {
+  if (!state.synced || (!clockSet() && !queued)) {
     showMessage("Can't connect", "Check the WiFi and the Pi.", "Trying again soon.");
     return;
   }
   AnimalView v{};
   v.name = state.name;
-  v.hungry = hungry();
-  v.lastFed = state.lastFed;
-  v.lastRefused = state.lastRefused;
-  v.due = clockSet() && state.lastFed && state.intervalDays > 1 ? dueTime() : 0;
-  v.timeKnown = clockSet();
-  if (syncing && announced) v.badge = queued ? "SENDING" : "SYNCING";
+  v.url = state.url;
+  fillStatuses(v.status);
+  v.undo = held ? held->undo : nullptr;
+  if (syncing && announced) v.badge = "SYNCING";
   else v.badge = online ? nullptr : queued ? "NOT SENT" : "OFFLINE";
   showAnimal(v, quick);
-}
-
-// Says what a press logged, for the ones the main screen doesn't show. render() takes it down.
-void showLogged(const char *type) {
-  const int64_t at = isCare(type) ? state.lastCare : state.lastRefused;
-  char when[40] = "";
-  if (at >= CLOCK_VALID) {
-    const time_t t = at;
-    tm local;
-    localtime_r(&t, &local);
-    strftime(when, sizeof when, "%a %b ", &local);
-    snprintf(when + strlen(when), sizeof when - strlen(when), "%d, %d:%02d %s", local.tm_mday,
-             local.tm_hour % 12 ? local.tm_hour % 12 : 12, local.tm_min, local.tm_hour < 12 ? "AM" : "PM");
-  }
-  showMessage(kindOf(type).logged, state.name, when, "Undo is in the menu.");
-  noticeAt = max<uint32_t>(1, millis());
 }
 
 // --- Setup over USB --------------------------------------------------------
@@ -343,6 +309,8 @@ void setClock(time_t serverTime) {
   }
 }
 
+size_t sendable() { return queued - (held ? 1 : 0); }
+
 void applyReply(JsonDocument &reply) {
   setClock(reply["server_time"].as<int64_t>());
   for (JsonObject r : reply["results"].as<JsonArray>()) {
@@ -358,8 +326,6 @@ void applyReply(JsonDocument &reply) {
   saveQueue();
 
   nextWake = reply["next_wake"].as<int64_t>();
-  static State before;
-  before = state;
   memset(&state, 0, sizeof state);
   state.version = STATE_VERSION;
   state.synced = true;
@@ -371,24 +337,27 @@ void applyReply(JsonDocument &reply) {
   if (!a.isNull()) {
     state.assigned = true;
     state.animalId = a["id"];
-    state.intervalDays = a["interval_days"] | 1;
-    state.lastFed = a["last_fed"] | (int64_t)0;
-    state.lastRefused = a["last_refused"] | (int64_t)0;
-    state.lastCare = a["last_care"] | (int64_t)0;
-    strlcpy(state.lastCareType, a["last_care_type"] | "", sizeof state.lastCareType);
-    if (before.canRevert && before.animalId == state.animalId && before.lastFed == state.lastFed &&
-        before.lastRefused == state.lastRefused && before.lastCare == state.lastCare) {
-      state.canRevert = true;
-      state.previousFed = before.previousFed;
-      state.previousRefused = before.previousRefused;
-      state.previousCare = before.previousCare;
-      strlcpy(state.previousCareType, before.previousCareType, sizeof state.previousCareType);
-    }
+    const auto timer = [&a](const char *last, const char *days) {
+      return Timer{a[last] | (int64_t)0, a[days] | (int32_t)0};
+    };
+    state.feed = timer("last_fed", "feed_days");
+    state.clean = timer("last_clean", "clean_days");
+    state.handle = timer("last_handled", "handle_days");
+    state.inShed = a["in_shed"] | false;
     strlcpy(state.name, a["display_name"] | "?", sizeof state.name);
-    const char *status = a["status"] | "?";
-    if (strcmp(status, hungry() ? "HUNGRY" : "FED")) Serial.printf("WARNING: server says %s\n", status);
+    strlcpy(state.url, a["url"] | "", sizeof state.url);
+    Status mine[3];
+    fillStatuses(mine);
+    for (int i = 0; i < 3; i++) {
+      const char *theirs = a["statuses"][i] | "?";
+      if (!mine[i].text || strcmp(theirs, mine[i].text)) Serial.printf("WARNING: server says %s\n", theirs);
+    }
   }
-  for (size_t i = 0; i < queued; i++) applyLocally(queue[i]);
+  for (size_t i = 0; i < sendable(); i++) applyLocally(queue[i]);
+  if (held) {
+    beforeHeld = state;
+    applyLocally(queue[queued - 1]);
+  }
   saveState();
 }
 
@@ -402,18 +371,13 @@ String requestBody(bool sendEvents) {
   doc["height"] = SCREEN_H;
   doc["firmware"] = FIRMWARE;
   JsonArray events = doc["events"].to<JsonArray>();
-  for (size_t i = 0; sendEvents && i < queued; i++) {
+  for (size_t i = 0; sendEvents && i < sendable(); i++) {
     JsonObject e = events.add<JsonObject>();
     e["id"] = queue[i].id;
     e["type"] = queue[i].type;
     e["animal_id"] = queue[i].animalId;
     if (queue[i].at) e["at"] = queue[i].at;
     else e["at"] = nullptr;
-    if (queue[i].undoId[0]) e["undo_id"] = queue[i].undoId;
-    if (queue[i].undoAt) {
-      e["undo_type"] = queue[i].undoType;
-      e["undo_at"] = queue[i].undoAt;
-    }
   }
   String body;
   serializeJson(doc, body);
@@ -434,7 +398,7 @@ bool syncAgain = false;  // something was pressed after the running sync started
 
 void startJob() {
   // With an unset clock, get the time first so queued presses are sent with real times.
-  job.sentEvents = clockSet() || !queued;
+  job.sentEvents = clockSet() || !sendable();
   job.body = requestBody(job.sentEvents);
   job.reply.clear();
   job.ok = false;
@@ -478,42 +442,6 @@ bool finishSync() {
 
 // --- Buttons ---------------------------------------------------------------
 bool isDown(int pin) { return digitalRead(pin) == LOW; }
-
-// The entry an undo removes. False if there is none.
-bool lastEntry(const char *&type, int64_t &at) {
-  type = state.lastRefused > state.lastFed ? "refused" : "fed";
-  at = max(state.lastFed, state.lastRefused);
-  if (state.lastCare > at) {
-    type = state.lastCareType;
-    at = state.lastCare;
-  }
-  return state.assigned && at;
-}
-
-void record(const char *type) {
-  if (queued == MAX_QUEUE) memmove(queue, queue + 1, --queued * sizeof(Event));
-  Event &e = queue[queued++];
-  memset(&e, 0, sizeof e);
-  // The saved counter keeps ids unique across reboots; the random part covers erased flash.
-  const uint32_t n = prefs.getUInt("count", 0) + 1;
-  prefs.putUInt("count", n);
-  snprintf(e.id, sizeof e.id, "%lu-%08lx", (unsigned long)n, (unsigned long)esp_random());
-  strlcpy(e.type, type, sizeof e.type);
-  e.animalId = state.animalId;
-  e.at = max<int64_t>(1, now());
-  const char *undoType;
-  if (!strcmp(type, "undo") && lastEntry(undoType, e.undoAt)) {
-    strlcpy(e.undoType, undoType, sizeof e.undoType);
-    for (size_t i = 0; i + 1 < queued; i++) {
-      if (queue[i].animalId == e.animalId && queue[i].at == e.undoAt && !strcmp(queue[i].type, undoType)) {
-        strlcpy(e.undoId, queue[i].id, sizeof e.undoId);
-      }
-    }
-  }
-  saveQueue();
-  applyLocally(e);
-  Serial.printf("button: %s\n", type);
-}
 
 // Presses are counted by interrupt so none are lost while the screen redraws.
 struct Counter {
@@ -570,106 +498,118 @@ void showTagInfo() {
   showInfo(lines, 6);
 }
 
-// Says what an undo would remove, such as "Undo fed, 9:12 PM". False if there's nothing to undo.
-bool undoLabel(char *out, size_t size) {
-  const char *type;
-  int64_t at;
-  if (!lastEntry(type, at)) return false;
-  const time_t last = at, today = now();
-  tm t, n;
-  localtime_r(&last, &t);
-  localtime_r(&today, &n);
-  char when[16];
-  if (last < CLOCK_VALID) {
-    strlcpy(out, kindOf(type).undo, size);  // pressed before the clock was set
-    return true;
-  }
-  if (t.tm_year == n.tm_year && t.tm_yday == n.tm_yday) {
-    snprintf(when, sizeof when, "%d:%02d %s", t.tm_hour % 12 ? t.tm_hour % 12 : 12, t.tm_min,
-             t.tm_hour < 12 ? "AM" : "PM");
-  } else {
-    strftime(when, sizeof when, "%b ", &t);
-    snprintf(when + strlen(when), sizeof when - strlen(when), "%d", t.tm_mday);
-  }
-  snprintf(out, size, "%s, %s", kindOf(type).undo, when);
-  return true;
+// The 5 seconds are over, or something else was pressed, so the entry stays and can be sent.
+void release() {
+  if (!held) return;
+  held = nullptr;
+  startSync(false);
+}
+
+void press(const Kind &kind) {
+  release();
+  beforeHeld = state;
+  if (queued == MAX_QUEUE) memmove(queue, queue + 1, --queued * sizeof(Event));
+  Event &e = queue[queued++];
+  memset(&e, 0, sizeof e);
+  // The saved counter keeps ids unique across reboots; the random part covers erased flash.
+  const uint32_t n = prefs.getUInt("count", 0) + 1;
+  prefs.putUInt("count", n);
+  snprintf(e.id, sizeof e.id, "%lu-%08lx", (unsigned long)n, (unsigned long)esp_random());
+  strlcpy(e.type, kind.type, sizeof e.type);
+  e.animalId = state.animalId;
+  e.at = max<int64_t>(1, now());
+  held = &kind;
+  applyLocally(e);
+  saveQueue();
+  saveState();
+  Serial.printf("button: %s\n", kind.type);
+  render(true);
+  take(HANDLE);  // pressed before the undo label was there, so it wasn't meant as an undo
+  heldAt = millis();
+}
+
+void undo() {
+  Serial.printf("button: undo %s\n", held->type);
+  held = nullptr;
+  queued--;
+  state = beforeHeld;
+  saveQueue();
+  saveState();
+  render();
 }
 
 void openMenu() {
-  enum { UNDO, REFUSED, SHED, FULL_CLEAN, SPOT_CLEAN, WATER_BOWL, CHECK_IN, TAG_INFO };
-  char undo[40];
-  const char *const LABELS[] = {undo, "Refused food", "Shed", "Full clean", "Spot clean", "Water bowl", "Check in now", "Tag info"};
-  const char *ALL[TAG_INFO + 1];
-  int actions[TAG_INFO + 1];
-  size_t count = 0;
-  for (int a = undoLabel(undo, sizeof undo) ? UNDO : state.assigned ? REFUSED : CHECK_IN; a <= TAG_INFO; a++) {
-    ALL[count] = LABELS[a];
-    actions[count++] = a;
-  }
+  static const char *const ITEMS[] = {"Clean", "Refused food", "In shed", "Shed complete", "Update", "Tag info"};
+  static const Kind *const KINDS[] = {&CLEANED, &REFUSED, &IN_SHED, &SHED};
+  constexpr size_t UPDATE = 4, TAG_INFO = 5;
+  const size_t first = state.assigned ? 0 : UPDATE, count = TAG_INFO + 1 - first;
+  release();
   size_t selected = 0;
-  bool info = false;
-  for (int b = 0; b < BUTTON_COUNT; b++) take(b);
+  bool info = false, chosen = false;
+  // One move per push: after a redraw the switch is ignored until it has been back at center.
+  bool centered = false;
   Serial.println("menu: open");
-  showMenu(ALL, count, selected);
-  int action = -1;
-  noticeAt = 0;
-  for (uint32_t last = millis(); action < 0 && millis() - last < MENU_TIMEOUT_MS; delay(10)) {
-    const int move = (int)take(DOWN) - (int)take(UP);
-    const bool select = take(SELECT), back = take(HANDLE);
-    if (!move && !select && !back) continue;
+  showMenu(ITEMS + first, count, selected);
+  for (int b = 0; b < BUTTON_COUNT; b++) take(b);
+  uint32_t offCenter = millis();
+  for (uint32_t last = millis(); !chosen && millis() - last < MENU_TIMEOUT_MS; delay(5)) {
+    bool down = take(DOWN), up = take(UP), select = take(SELECT);
+    const bool back = take(HANDLE);
+    if (!centered) {
+      down = up = select = false;
+      if (isDown(PIN_UP) || isDown(PIN_DOWN) || isDown(PIN_SELECT)) offCenter = millis();
+      centered = millis() - offCenter >= CENTERED_MS;
+    }
+    if (!down && !up && !select && !back) continue;
     if (info) {
       if (!back && !select) continue;
       info = false;
     } else if (back) {
       break;
-    } else {
-      selected = constrain((int)selected + move, 0, (int)count - 1);
-      if (select && actions[selected] == TAG_INFO) info = true;
-      else if (select) action = actions[selected];
+    } else if (down || up) {
+      selected = (selected + (down ? 1 : count - 1)) % count;  // wraps around at both ends
+    } else if (select) {
+      info = first + selected == TAG_INFO;
+      chosen = !info;
     }
     if (info) showTagInfo();
-    else if (action < 0) showMenu(ALL, count, selected);
-    last = millis();
+    else if (!chosen) showMenu(ITEMS + first, count, selected);
+    centered = false;
+    last = offCenter = millis();
   }
-  Serial.printf("menu: closed, action %d\n", action);
-  // Without this, the press that closed the menu could count as handling.
+  Serial.printf("menu: closed, %s\n", chosen ? ITEMS[first + selected] : "nothing chosen");
+  // Without this, the press that closed the menu could count as something else.
   waitForRelease();
-  const char *type = action == REFUSED ? "refused" : action == SHED ? "shed" : action == FULL_CLEAN ? "clean"
-                     : action == SPOT_CLEAN ? "spot" : action == WATER_BOWL ? "water" : nullptr;
-  if (action == UNDO) record("undo");
-  if (type) record(type);
-  if (action >= 0) startSync(true);
-  if (type) showLogged(type);
-  else render();
   for (int b = 0; b < BUTTON_COUNT; b++) take(b);
+  if (chosen && first + selected < UPDATE) {
+    press(*KINDS[selected]);
+    return;
+  }
+  if (chosen) startSync(true);
+  render(chosen);
 }
 
-// Pressing again because nothing seemed to happen shouldn't log a second feeding.
-bool isRepeat(const char *type, int64_t last) {
-  if (queued && !strcmp(queue[queued - 1].type, "undo")) return false;
-  const int64_t age = now() - last;
-  if (!last || age < -5 || age >= REPEAT_SECONDS) return false;
-  Serial.printf("button: %s again, ignored\n", type);
+// Pressing again because nothing seemed to happen shouldn't log it twice.
+bool isRepeat(const Kind &kind, const Timer &timer) {
+  const int64_t age = now() - timer.last;
+  if (!timer.last || age < -5 || age >= REPEAT_SECONDS) return false;
+  Serial.printf("button: %s again, ignored\n", kind.type);
   return true;
 }
 
 // Handles waiting presses, saving each before anything slow happens. Returns true if there were any.
 bool handleButtons() {
   if (!wifi.ssid[0]) return false;  // nothing works until the Pi has set it up
-  if (take(FEED)) {
-    if (state.assigned && isRepeat("fed", state.lastFed)) return true;
-    if (state.assigned) record("fed");
-    startSync(true);
-    render();
-    return true;
-  }
-  if (take(HANDLE)) {
-    const bool same = !strcmp(state.lastCareType, "handled");
-    if (state.assigned && same && isRepeat("handled", state.lastCare)) return true;
-    if (state.assigned) record("handled");
-    startSync(true);
-    if (state.assigned) showLogged("handled");
-    else render();
+  const bool feed = take(FEED), bottom = !feed && take(HANDLE);
+  if (feed || bottom) {
+    if (!state.assigned) {
+      startSync(true);
+      render(true);
+    } else if (bottom && held) {
+      undo();
+    } else if (feed ? !isRepeat(FED, state.feed) : !isRepeat(HANDLED, state.handle)) {
+      press(feed ? FED : HANDLED);
+    }
     return true;
   }
   if (take(UP) + take(DOWN) + take(SELECT)) {
@@ -680,6 +620,7 @@ bool handleButtons() {
 }
 
 void sleepNow() {
+  epdSleep();
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
   // A held button would wake the tag again at once, so leave out any that are stuck.
@@ -690,7 +631,9 @@ void sleepNow() {
   int64_t seconds = nextWake - now();
   if (!online || !clockSet()) {
     seconds = failures <= QUICK_RETRIES ? QUICK_RETRY_SECONDS : RETRY_SECONDS;
-    if (clockSet() && state.assigned && !hungry()) seconds = min<int64_t>(seconds, dueTime() - now());
+    for (const Timer *t : {&state.feed, &state.clean, &state.handle}) {
+      if (clockSet() && state.assigned && t->days && !isDue(*t)) seconds = min<int64_t>(seconds, dueTime(*t) - now());
+    }
   }
   if (!wifi.ssid[0]) seconds = 26 * 3600;  // the Pi restarts it when it's plugged in
   seconds = constrain(seconds, (int64_t)5, (int64_t)26 * 3600);
@@ -706,24 +649,28 @@ void sleepNow() {
 void preview() {
   setenv("TZ", "CST6CDT,M3.2.0,M11.1.0", 1);
   tzset();
-  const time_t fed = 1798336140, refused = fed + 4 * 86400 + 18060;  // widest-looking dates
-  showAnimal({"Noodle", false, fed, 0, fed + 7 * 86400, true, nullptr});
-  showAnimal({"Noodle", true, fed, refused, 0, true, "SYNCING"});
-  showAnimal({"Sir Reginald Fluffington the Third, Esq.", true, fed, refused, 0, true, "NOT SENT"});
-  showAnimal({"Gecko", false, fed, 0, 0, true, "OFFLINE"});
-  showAnimal({"Gecko", true, 0, 0, 0, true, nullptr});
-  showMessage("New tag", "AA:BB:CC:DD:EE:FF", "Assign it on the web page,", "then press the top button.");
-  showMessage("Can't connect", "Check the WiFi and the Pi.", "Trying again soon.");
-  showMessage("New tag", "Plug it into the Pi by USB,", "then open Settings > Tags", "on the web page.");
-  showMessage("Spot clean logged", "Sir Reginald Fluffington the Third, Esq.", "Wed Dec 30, 12:50 AM", "Undo is in the menu.");
-  static const char *const items[] = {"Undo refused, 12:50 AM", "Refused food", "Shed", "Full clean", "Spot clean", "Water bowl", "Check in now", "Tag info"};
-  showMenu(items, 8, 0);
-  showMenu(items, 8, 6);
-  lastSync = refused;
+  const char *url = "http://critterdex.local/animals/3";
+  const Status fine[3] = {{"FED", false}, {"CLEAN", false}, {"HAPPY", false}},
+               alert[3] = {{"HUNGRY", true}, {"DIRTY", true}, {"LONELY", true}},
+               shed[3] = {{"JUST FED", false}, {"DIRTY", true}, {"IN SHED", true}};
+  const auto show = [&](const char *name, const Status(&s)[3], const char *undo, const char *badge, bool quick) {
+    AnimalView v{name, url, {s[0], s[1], s[2]}, undo, badge};
+    showAnimal(v, quick);
+    delay(1500);
+  };
+  show("Zuul", alert, nullptr, nullptr, false);
+  show("Zuul", fine, FED.undo, nullptr, true);
+  show("Zuul", fine, nullptr, nullptr, false);
+  show("Sir Reginald Fluffington the Third, Esq.", shed, SHED.undo, nullptr, false);
+  show("Gypsy", shed, REFUSED.undo, "NOT SENT", false);
+  show("Gypsy", shed, nullptr, "NOT SENT", false);
+  static const char *const items[] = {"Clean", "Refused food", "In shed", "Shed complete", "Update", "Tag info"};
+  for (size_t i = 0; i < 6; i++) showMenu(items, 6, i);
+  lastSync = 1798336140;
   signalDbm = -48;
   showTagInfo();
-  showMenu(items, 8, 7);
-  showAnimal({"Noodle", false, fed, 0, fed + 7 * 86400, true, nullptr});
+  showMessage("New tag", "AA:BB:CC:DD:EE:FF", "Assign it on the web page,", "then press the top button.");
+  show("Zuul", fine, nullptr, nullptr, false);
   // The board's own pull-ups should beat the chip's weak pull-down on every button.
   for (int pin : BUTTONS) {
     pinMode(pin, INPUT_PULLDOWN);
@@ -764,19 +711,21 @@ void setup() {
       if (queue[i].at < CLOCK_VALID) queue[i].at = 0;
     }
   }
+  if (!cold) recallScreen([] { render(); });
   if (!wifi.ssid[0]) render();
   else if (!wakePins) startSync(false);
   uint32_t active = millis();
   while (true) {
     checkForSetup();
     if (handleButtons()) active = millis();
-    const bool synced = finishSync(), noticeOver = noticeAt && millis() - noticeAt > NOTICE_MS;
-    if (noticeOver || (synced && !noticeAt)) {
-      render(true);
+    const bool synced = finishSync(), over = held && millis() - heldAt >= UNDO_MS;
+    if (over) release();
+    if (over || synced) {
+      render(held);
       active = millis();
     }
     const uint32_t idle = millis() - active;
-    if (!syncing && !noticeAt && idle > (!wifi.ssid[0] ? SETUP_MS : anyDown() ? STUCK_BUTTON_MS : AWAKE_MS)) break;
+    if (!syncing && !held && idle > (!wifi.ssid[0] ? SETUP_MS : anyDown() ? STUCK_BUTTON_MS : AWAKE_MS)) break;
     delay(10);
   }
   sleepNow();

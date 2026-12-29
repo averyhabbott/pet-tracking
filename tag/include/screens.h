@@ -1,21 +1,26 @@
 #pragma once
 #include <cstddef>
-#include <ctime>
+
+struct Status {
+  const char *text;  // nullptr = not known
+  bool alert;        // needs attention, so white on black
+};
 
 struct AnimalView {
   const char *name;
-  bool hungry;
-  time_t lastFed;      // 0 = never
-  time_t lastRefused;  // 0 = none since the last feeding
-  time_t due;          // 0 = don't show
-  bool timeKnown;
+  const char *url;    // for the QR code
+  Status status[3];
+  const char *undo;   // what the bottom button undoes, or nullptr when it is HANDLE
   const char *badge;  // short warning, or nullptr
 };
 
-// Each labels the buttons that do something, beside the buttons themselves, and draws only when the content differs from what is already on the panel.
-// `quick` skips the flash when only the badge has changed since the last drawing.
+// Each labels the buttons that do something, beside the buttons themselves, and draws only when the
+// content differs from what is already on the panel. `quick` skips the flash but leaves faint traces.
 void showAnimal(const AnimalView &v, bool quick = false);
 void showMessage(const char *title, const char *line1, const char *line2, const char *line3 = "");
-// Moving through a menu that is already on screen uses the quick refresh.
-void showMenu(const char *const *items, size_t count, size_t selected);
-void showInfo(const char *const *lines, size_t count);
+void showMenu(const char *const *items, size_t count, size_t selected);  // always quick
+void showInfo(const char *const *lines, size_t count);                   // always quick
+
+// After deep sleep the panel still shows its image but the copy in memory is gone. This runs `draw`
+// without updating the panel; if the result is what the panel shows, quick updates work again.
+void recallScreen(void (*draw)());

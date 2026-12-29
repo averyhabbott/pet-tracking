@@ -56,22 +56,36 @@ def find_animal(animal_id):
 
 
 def describe(animal, now: int) -> dict:
-    """Everything a tag or the dashboard needs to show one animal."""
+    """One animal's feeding status and dates, for the web pages."""
     flip, tz = rules()
     con = get_db()
     fed, refused = (db.last_event(con, animal["id"], k) for k in ("fed", "refused"))
     st = feeding.status(now, fed, refused, animal["interval_days"], flip, tz)
     daily = animal["interval_days"] == 1
-    latest = db.last_care(con, animal["id"])
     return {
-        "id": animal["id"], "name": animal["name"], "display_name": feeding.plain_text(animal["name"]),
+        "id": animal["id"], "name": animal["name"],
         "interval_days": animal["interval_days"],
         "status": "HUNGRY" if st.hungry else "FED",
         "last_fed": fed, "last_fed_text": feeding.format_time(fed, tz) if fed else None,
         "last_refused": refused if st.refused_is_newer else None,
         "last_refused_text": feeding.format_time(refused, tz) if st.refused_is_newer else None,
-        "last_care_type": latest[0] if latest else None, "last_care": latest[1] if latest else None,
         "due_text": feeding.format_date(st.due) if st.due and not daily else None,
+    }
+
+
+def tag_view(animal, now: int) -> dict:
+    """What a tag needs to show one animal, and to work out its statuses itself while offline."""
+    con = get_db()
+    last = care.last_logged(con, animal["id"])
+    return {
+        "id": animal["id"], "display_name": feeding.plain_text(animal["name"]),
+        "url": f"http://{socket.gethostname()}.local{url_for('animal_page', animal_id=animal['id'])}",
+        "last_fed": last["fed"], "feed_days": animal["interval_days"],
+        "last_clean": last["clean"], "clean_days": animal["clean_days"],
+        "last_handled": last["handled"], "handle_days": animal["handle_days"],
+        "in_shed": care.in_shed_since(con, animal["id"]) is not None,
+        "statuses": care.statuses(care.tasks(con, animal, now, *rules()),
+                                  feeding.just_fed(now, last["fed"], animal["interval_days"])),
     }
 
 
@@ -240,7 +254,7 @@ def animal_form() -> dict:
         abort(400, "Choose sex and origin from their lists.")
     for key in ("full_name", "species", "morph", "breeder", "enclosure"):
         values[key] = text_field(key, 80)
-    for key in ("clean_days", "weigh_days"):
+    for key in ("clean_days", "weigh_days", "handle_days"):
         values[key] = number_field(key, 1, 3650, int)
     values["born"] = request.form.get("born", "").strip() or None
     if values["born"]:
@@ -370,12 +384,7 @@ def create_app(database: str) -> Flask:
                 animal = find_animal(aid) if is_int(aid) and 0 < aid < 2**63 else None
                 if animal and isinstance(eid, str) and 0 < len(eid) <= 64:
                     at = min(at, now) if is_int(at) and at > 0 else now
-                    undo_id, undo_type, undo_at = e.get("undo_id"), e.get("undo_type"), e.get("undo_at")
-                    result = db.record(
-                        con, animal, e.get("type"), at, mac, f"{mac}/{eid}",
-                        undo_id=f"{mac}/{undo_id}" if isinstance(undo_id, str) and undo_id else None,
-                        undo_entry=(undo_type, undo_at) if isinstance(undo_type, str) and is_int(undo_at)
-                        and 0 < undo_at < 2**63 else None)
+                    result = db.record(con, animal, e.get("type"), at, mac, f"{mac}/{eid}")
             results.append({"id": eid, "result": result})
         con.commit()
         tag = con.execute("SELECT animal_id FROM tags WHERE mac = ?", (mac,)).fetchone()
@@ -384,7 +393,7 @@ def create_app(database: str) -> Flask:
         check_in = now + 60 * int(db.settings(con)["check_in_minutes"])
         return jsonify(server_time=now, next_wake=min(check_in, feeding.next_flip(now, flip, tz)), results=results,
                        flip_minutes=flip.hour * 60 + flip.minute, tz=feeding.posix_tz(tz.key),
-                       animal=describe(animal, now) if animal else None)
+                       animal=tag_view(animal, now) if animal else None)
 
     # --- Web pages -------------------------------------------------------
     @app.get("/")
@@ -507,7 +516,7 @@ def create_app(database: str) -> Flask:
         _, tz = rules()
         at = entry["at"] if entry else int(time.time())
         return render_template("log.html", kind=kind, animal=animal, entry=entry, kinds=care.KINDS,
-                               types=care.TYPES.get(kind), sheds={**care.SHED_STAGES, **care.SHEDS},
+                               types=care.TYPES.get(kind), sheds=care.SHEDS,
                                stage=None if kind != "shed" else entry["detail"] if entry else
                                care.next_stage(get_db(), animal["id"] if animal else None),
                                animals=active_animals(),

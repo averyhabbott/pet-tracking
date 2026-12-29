@@ -126,14 +126,14 @@ MEAL = {"food": "TEXT NOT NULL DEFAULT ''", "food_size": "TEXT NOT NULL DEFAULT 
 LIMITS = ("temp_min", "temp_max", "humidity_min", "humidity_max")
 NEW_COLUMNS = {"events": {**MEAL, "notes": "TEXT NOT NULL DEFAULT ''"},
                "sensors": {"address": "TEXT", "battery": "INTEGER", "range_id": "INTEGER REFERENCES ranges(id)"}, "animals": {
-    **MEAL, "clean_days": "INTEGER", "weigh_days": "INTEGER", "born": "TEXT",
+    **MEAL, "clean_days": "INTEGER", "weigh_days": "INTEGER", "handle_days": "INTEGER", "born": "TEXT",
     "breeder": "TEXT NOT NULL DEFAULT ''", "bred": "TEXT NOT NULL DEFAULT ''", "enclosure": "TEXT NOT NULL DEFAULT ''",
     "full_name": "TEXT NOT NULL DEFAULT ''", "species": "TEXT NOT NULL DEFAULT ''",
     "morph": "TEXT NOT NULL DEFAULT ''", "sex": "TEXT NOT NULL DEFAULT ''", "photo": "TEXT",
 }}
 # What a tag calls each care entry, and the kind and detail it is logged as.
-TAG_CARE = {"clean": ("clean", "Full clean"), "spot": ("clean", "Spot clean"), "water": ("clean", "Water bowl"),
-            "shed": ("shed", "Good shed"), "handled": ("handled", "")}
+TAG_CARE = {"clean": ("clean", "Full clean"), "handled": ("handled", ""), "in_shed": ("shed", "In shed"),
+            "shed": ("shed", "Shed complete")}
 DEFAULTS = {"timezone": "America/Chicago", "flip_time": "05:00", "check_in_minutes": "15"}
 
 
@@ -207,41 +207,18 @@ def last_event(con, animal_id: int, kind: str) -> int | None:
                        "AND undone_at IS NULL", (animal_id, kind)).fetchone()[0]
 
 
-def last_care(con, animal_id: int) -> tuple[str, int] | None:
-    """The latest entry a tag could have logged in the care table: the tags' name for it, and when."""
-    names = {entry: name for name, entry in TAG_CARE.items()}
-    for r in con.execute("SELECT kind, detail, at FROM care WHERE animal_id = ? ORDER BY at DESC, id DESC", (animal_id,)):
-        if (r["kind"], r["detail"]) in names:
-            return names[r["kind"], r["detail"]], r["at"]
-    return None
+def record(con, animal, kind: str, at: int, source: str, client_id: str | None = None) -> str:
+    """Apply fed, refused or a care entry from a tag, or undo the latest feeding or refusal.
 
-
-def record(con, animal, kind: str, at: int, source: str, client_id: str | None = None,
-           undo_id: str | None = None, undo_entry: tuple[str, int] | None = None) -> str:
-    """Apply fed, refused, a care entry or undo. Safe to repeat with the same client_id.
-
-    A press only says fed or refused, so the entry gets the animal's usual meal.
-
-    An undo can name its entry, by client_id or by (type, at). It then removes that entry
-    or nothing. Otherwise it removes the latest feeding or refusal.
+    Safe to repeat with the same client_id. A press only says fed or refused, so the entry gets
+    the animal's usual meal. Tags undo a press before sending it, so only the web page sends undo.
     """
-    if client_id and con.execute("SELECT 1 FROM events WHERE client_id = ? OR undo_client_id = ? "
-                                 "UNION ALL SELECT 1 FROM presses WHERE client_id = ?", (client_id,) * 3).fetchone():
+    if client_id and con.execute("SELECT 1 FROM events WHERE client_id = ? UNION ALL SELECT 1 FROM presses "
+                                 "WHERE client_id = ?", (client_id,) * 2).fetchone():
         return "duplicate"
-    if kind == "undo":
-        if undo_entry and undo_entry[0] in TAG_CARE:
-            return undo_care(con, animal, client_id, undo_id, *undo_entry)
-        if undo_id:
-            match, args = "client_id = ?", (undo_id,)
-        elif undo_entry:
-            match, args = "type = ? AND at = ?", undo_entry
-        else:
-            match, args = "at <= ?", (at,)
-        # Bounded by time so a late, queued undo can't remove a newer event.
-        cur = con.execute(
-            "UPDATE events SET undone_at = ?, undo_client_id = ? WHERE id = ("
-            "SELECT id FROM events WHERE animal_id = ? AND undone_at IS NULL AND " + match +
-            " ORDER BY at DESC, id DESC LIMIT 1)", (at, client_id, animal["id"], *args))
+    if kind == "undo" and not client_id:
+        cur = con.execute("UPDATE events SET undone_at = ? WHERE id = (SELECT id FROM events WHERE animal_id = ? "
+                          "AND undone_at IS NULL AND at <= ? ORDER BY at DESC, id DESC LIMIT 1)", (at, animal["id"], at))
         return "ok" if cur.rowcount else "nothing_to_undo"
     if isinstance(kind, str) and kind in TAG_CARE:
         care_id = con.execute("INSERT INTO care (animal_id, at, kind, detail) VALUES (?, ?, ?, ?)",
@@ -255,16 +232,3 @@ def record(con, animal, kind: str, at: int, source: str, client_id: str | None =
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (animal["id"], kind, at, source, client_id, *(animal[k] for k in MEAL)))
     return "ok"
-
-
-def undo_care(con, animal, client_id: str | None, undo_id: str | None, kind: str, at: int) -> str:
-    """Remove one care entry, by the press that logged it or by its type and time."""
-    if undo_id:
-        match, args = "id = (SELECT care_id FROM presses WHERE client_id = ?)", (undo_id,)
-    else:
-        match, args = "kind = ? AND detail = ? AND at = ?", (*TAG_CARE[kind], at)
-    gone = con.execute("DELETE FROM care WHERE id = (SELECT id FROM care WHERE animal_id = ? AND "
-                       + match + " ORDER BY id DESC LIMIT 1)", (animal["id"], *args)).rowcount
-    if client_id:
-        con.execute("INSERT INTO presses VALUES (?, NULL)", (client_id,))
-    return "ok" if gone else "nothing_to_undo"

@@ -7,6 +7,9 @@ from pathlib import Path
 from zoneinfo import TZPATH, ZoneInfo
 
 
+JUST_FED_DAYS = 2  # tags say JUST FED this long, for animals that eat less often than this
+
+
 @dataclass(frozen=True)
 class Status:
     hungry: bool
@@ -27,6 +30,10 @@ def status(now: int, last_fed: int | None, last_refused: int | None,
     due = local(last_fed, tz).date() + timedelta(days=interval_days)
     flips_at = datetime.combine(due, flip, tz).timestamp()
     return Status(now >= flips_at, due, refused_is_newer)
+
+
+def just_fed(now: int, last_fed: int | None, interval_days: int) -> bool:
+    return bool(last_fed) and interval_days > JUST_FED_DAYS and now - last_fed < JUST_FED_DAYS * 86400
 
 
 def next_flip(now: int, flip: time, tz: ZoneInfo) -> int:

@@ -15,8 +15,5 @@ These would be lost if the Pi had to be rebuilt.
   - `server/db.py`, `init`: turning an animal's single range into a named range, and adding its single photo to the gallery.
   - `server/db.py`, `init`: dropping the `two_buttons` column (added 2026-12-27).
   - `server/db.py`, `init`: rebuilding the `care` table without its fixed list of kinds (added 2026-12-27).
+  - `server/db.py`: the `undo_client_id` column in `events` is unused since tags stopped sending undo (2026-12-28).
   - `server/readings.py`: filling the hourly table from older history.
-
-## Jack's tag still has the Pi's old name
-The Pi was renamed to `critterdex` on 2026-12-27, after this tag was flashed. The tag still works because it remembers the Pi's IP address, which is reserved on the router. If that address ever changes, the tag will look for the old name and not find the Pi.
-- To clear: plug the tag into the Pi and update it from Settings > Tags. That gives it the new name.

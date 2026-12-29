@@ -6,4 +6,6 @@ void epdBegin();
 bool epdShow(const uint8_t *image);
 // Quicker update without the flash. `old` must be exactly what the panel shows now.
 // Leaves faint traces, so follow up with a full refresh before leaving it on screen.
+// The panel stays ready for the next one, which saves a reset. Call epdSleep() when done.
 bool epdShowFast(const uint8_t *image, const uint8_t *old);
+void epdSleep();

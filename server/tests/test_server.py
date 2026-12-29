@@ -90,29 +90,28 @@ class Web(unittest.TestCase):
         self.add()
         self.c.post(f"/tags/{MAC}", data=dict(animal_id=1))
         a = self.sync()["animal"]
-        self.assertEqual((a["name"], a["status"]), ("Noodle", "HUNGRY"))
+        self.assertEqual((a["display_name"], a["statuses"]), ("Noodle", ["HUNGRY", "CLEAN", "HAPPY"]))
+        self.assertTrue(a["url"].endswith(".local/animals/1"))
         self.assertEqual(self.c.post(f"/tags/{MAC}/remove").status_code, 302)
         self.assertNotIn(MAC, self.c.get("/tags").text)
         self.assertEqual(self.c.post(f"/tags/{MAC}/remove").status_code, 404)
         self.assertIsNone(self.sync()["animal"])  # still powered on, so it's back as a new tag
 
-    def test_feed_refuse_undo_and_retries(self):
+    def test_feed_refuse_and_retries(self):
         self.add()
         self.sync()
         self.c.post(f"/tags/{MAC}", data=dict(animal_id=1))
         fed = self.press("1", "fed", self.now)
-        r = self.sync(fed)
-        self.assertEqual((r["animal"]["status"], r["animal"]["due_text"]), ("FED", "Thu Jan 8"))
+        a = self.sync(fed)["animal"]
+        self.assertEqual((a["statuses"][0], a["last_fed"], a["feed_days"]), ("JUST FED", self.now, 7))
         self.assertEqual(self.sync(fed)["results"][0]["result"], "duplicate")
         self.now += 60
-        r = self.sync(self.press("2", "refused", self.now))["animal"]
-        self.assertEqual((r["status"], r["last_refused"]), ("FED", self.now))
-        self.now += 60
-        undo = self.press("3", "undo", self.now)
-        self.assertIsNone(self.sync(undo)["animal"]["last_refused"])
-        # A retried undo must not also remove the feeding.
-        r = self.sync(undo)
-        self.assertEqual((r["results"][0]["result"], r["animal"]["status"]), ("duplicate", "FED"))
+        self.assertEqual(self.sync(self.press("2", "refused", self.now))["animal"]["statuses"][0], "JUST FED")
+        self.assertIn("Refused <b>today</b>", self.c.get("/").text)
+        self.c.post("/animals/1/log", data=dict(type="undo"))
+        page = self.c.get("/").text
+        self.assertNotIn("Refused <b>", page)
+        self.assertIn("Ate <b>today</b>", page)
 
     def test_tag_gets_offline_rules_and_plain_name(self):
         self.add("Zo\u00eb\u2019s \U0001F40D")
@@ -131,62 +130,47 @@ class Web(unittest.TestCase):
         self.c.post("/settings", data=dict(form, check_in_minutes=2))
         self.assertEqual(self.sync()["next_wake"], self.now + 120)
 
-    def test_late_undo_leaves_newer_event(self):
-        self.add()
-        t = self.now
-        self.now += 1000
-        self.c.post("/animals/1/log", data=dict(type="fed"))
-        self.assertEqual(self.sync(self.press("9", "undo", t))["results"][0]["result"], "nothing_to_undo")
-
-    def test_undo_removes_only_the_named_entry(self):
-        self.add()
-        self.sync(self.press("1", "fed", self.now))
-        first = self.now
-        self.now += 100
-        self.sync(self.press("2", "fed", self.now))
-        by_time = dict(self.press("3", "undo", self.now), undo_type="fed", undo_at=self.now)
-        self.c.post("/animals/1/log", data=dict(type="undo"))
-        # Already undone on the web page, so the older feeding must stay.
-        self.assertEqual(self.sync(by_time)["results"][0]["result"], "nothing_to_undo")
-        by_time = dict(self.press("4", "undo", self.now), undo_type="fed", undo_at=first)
-        self.assertEqual(self.sync(by_time)["results"][0]["result"], "ok")
-
-    def test_undo_by_id_works_when_the_tag_clock_is_ahead(self):
-        self.add()
-        fed = self.press("1", "fed", self.now + 5)  # the server moves this back to its own time
-        undo = dict(self.press("2", "undo", self.now + 6), undo_id="1", undo_type="fed", undo_at=self.now + 5)
-        self.assertEqual([r["result"] for r in self.sync(fed, undo)["results"]], ["ok", "ok"])
-        again = dict(self.press("3", "undo", self.now + 7), undo_id="1")
-        self.assertEqual(self.sync(again)["results"][0]["result"], "nothing_to_undo")
-
-    def test_care_presses_are_logged_once_and_undone(self):
+    def test_care_presses_are_logged_once(self):
         self.add()
         self.sync()
         self.c.post(f"/tags/{MAC}", data=dict(animal_id=1))
         clean = self.press("1", "clean", self.now)
-        a = self.sync(clean)["animal"]
-        self.assertEqual((a["last_care_type"], a["last_care"]), ("clean", self.now))
+        self.assertEqual(self.sync(clean)["animal"]["last_clean"], self.now)
         self.assertEqual(self.sync(clean)["results"][0]["result"], "duplicate")
-        first = self.now
-        self.now += 60
-        self.assertEqual(self.sync(self.press("2", "shed", self.now))["animal"]["last_care_type"], "shed")
-        self.assertIn("Good shed", self.c.get("/history").text)
-        undo = dict(self.press("3", "undo", self.now), undo_id="2", undo_type="shed", undo_at=self.now)
-        self.assertEqual(self.sync(undo)["animal"]["last_care_type"], "clean")
-        # A retried undo must not also remove the clean.
-        self.assertEqual(self.sync(undo)["results"][0]["result"], "duplicate")
-        by_time = dict(self.press("4", "undo", self.now), undo_type="clean", undo_at=first)
-        self.assertIsNone(self.sync(by_time)["animal"]["last_care"])
-        self.assertEqual(self.sync(dict(by_time, id="5"))["results"][0]["result"], "nothing_to_undo")
+        self.c.post("/entries/care/1", data=dict(remove=1))
+        self.assertEqual(self.sync(clean)["results"][0]["result"], "duplicate")  # removed on the web page, so it stays gone
+        self.assertIsNone(self.sync()["animal"]["last_clean"])
 
-    def test_handling(self):
+    def test_tag_statuses(self):
+        self.c.post("/animals", data=dict(name="Noodle", interval_days=7, clean_days=30, handle_days=3))
+        self.sync()
+        self.c.post(f"/tags/{MAC}", data=dict(animal_id=1))
+        show = lambda *events: self.sync(*events)["animal"]["statuses"]
+        self.assertEqual(show(), ["HUNGRY", "DIRTY", "LONELY"])
+        presses = [self.press(k, k, self.now) for k in ("fed", "clean", "handled")]
+        self.assertEqual(show(*presses), ["JUST FED", "CLEAN", "HAPPY"])
+        self.now = at(2026, 1, 4, 4, 59)
+        self.assertEqual(show()[2], "HAPPY")
+        self.assertIn("Handling: 1 due", self.c.get("/").text)  # the top bar also counts what's due by tomorrow
+        self.now = at(2026, 1, 4, 5)
+        self.assertEqual(show()[2], "LONELY")
+        self.assertEqual(show(self.press("a", "in_shed", self.now))[2], "IN SHED")
+        self.assertIn("Handling: none due", self.c.get("/").text)
+        self.assertEqual(show(self.press("b", "handled", self.now))[2], "IN SHED")
+        self.now = at(2026, 1, 7, 5)
+        self.assertEqual(show(self.press("c", "shed", self.now))[2], "LONELY")
+        self.c.post("/animals/1/edit", data=dict(name="Noodle", interval_days=7))
+        self.assertEqual(show(), ["FED", "CLEAN", "HAPPY"])
+
+    def test_just_fed_lasts_two_days(self):
+        fed = at(2026, 1, 1, 20)
+        for days, later, expected in ((7, 48 * 3600 - 1, True), (7, 48 * 3600, False), (3, 60, True), (2, 60, False), (1, 60, False)):
+            self.assertEqual(feeding.just_fed(fed + later, fed, days), expected, (days, later))
+        self.assertFalse(feeding.just_fed(fed, None, 7))
+
+    def test_handling_from_the_web(self):
         self.add()
-        self.assertEqual(self.sync(self.press("1", "handled", self.now))["results"][0]["result"], "ok")
         self.assertEqual(self.log("handled", "2025-12-29T12:00"), 302)  # needs no note
-        page = self.c.get("/animals/1").text
-        self.assertIn("<small>Handled</small><b>Today</b>", page)
-        undo = dict(self.press("2", "undo", self.now), undo_id="1", undo_type="handled", undo_at=self.now)
-        self.assertEqual(self.sync(undo)["results"][0]["result"], "ok")
         self.assertIn("<small>Handled</small><b>3d ago</b>", self.c.get("/animals/1").text)
 
     def test_bad_tag_input(self):
@@ -275,8 +259,8 @@ class Web(unittest.TestCase):
         self.now += 42
         self.sync(self.press("1", "fed", self.now))
         self.c.post("/entries/feeding/1", data=dict(at="2026-01-01T12:00", notes="slow"))
-        undo = dict(self.press("2", "undo", self.now), undo_type="fed", undo_at=self.now)
-        self.assertEqual(self.sync(undo)["results"][0]["result"], "ok")
+        self.c.post(f"/tags/{MAC}", data=dict(animal_id=1))
+        self.assertEqual(self.sync()["animal"]["last_fed"], self.now)
 
     def test_tag_press_logs_the_usual_meal(self):
         self.c.post("/animals", data=dict(name="Noodle", interval_days=7, food="Rat Frozen", food_size="Rat Small", food_count=2, food_grams=75))
@@ -284,15 +268,14 @@ class Web(unittest.TestCase):
         self.c.post("/animals/1/edit", data=dict(name="Noodle", interval_days=7, food="Mouse"))  # must not rewrite history
         self.assertIn("Rat Frozen \u00b7 2 \u00d7 Rat Small \u00b7 75 g", self.c.get("/animals/1").text)
 
-    def test_tag_undo_never_touches_other_care(self):
+    def test_undo_never_touches_other_care(self):
         self.add()
         self.sync(self.press("1", "fed", self.now))
         self.now += 60
         self.log("clean", detail="Full clean")
         self.now += 60
-        self.sync(self.press("2", "undo", self.now))
-        page = self.c.get("/history").text
-        self.assertIn("Full clean", page)
+        self.c.post("/animals/1/log", data=dict(type="undo"))
+        self.assertIn("Full clean", self.c.get("/history").text)
         self.assertIn("No feedings yet", self.c.get("/").text)
 
     def test_only_a_full_clean_resets_the_reminder(self):
@@ -355,16 +338,16 @@ class Web(unittest.TestCase):
         self.assertEqual(reminders.later(date(2026, 1, 31), 1, "month"), date(2026, 2, 28))
         self.assertEqual(reminders.later(date(2026, 11, 30), 3, "month"), date(2027, 2, 28))
 
-    def test_shed_stages_last_until_the_shed(self):
+    def test_in_shed_lasts_until_the_shed_is_complete(self):
         self.add()
-        self.log("shed", "2025-11-22T12:00", detail="Good shed")
+        self.log("shed", "2025-11-22T12:00", detail="Shed complete")
         self.assertIn("Shedding: none", self.c.get("/").text)
         self.log("shed", "2025-12-30T12:00", detail="In shed")
         page = self.c.get("/").text
         self.assertIn("Shedding: 1", page)
         self.assertIn("In shed, day 3", page)
-        self.assertIn('value="Good shed" required checked', self.c.get("/log/shed?animal=1").text)
-        self.log("shed", detail="Good shed")
+        self.assertIn('value="Shed complete" required checked', self.c.get("/log/shed?animal=1").text)
+        self.log("shed", detail="Shed complete")
         self.assertIn("Shedding: none", self.c.get("/").text)
 
     def test_feeding_several_at_once(self):
@@ -403,10 +386,10 @@ class Web(unittest.TestCase):
         for name in ("Ann", "Bob", "Cat"):
             self.add(name)
         self.c.post("/feeding", data=dict(animal=[1, 2, 3]))
-        self.log("shed", detail="Good shed", animal=2)
+        self.log("shed", detail="Shed complete", animal=2)
         self.assertIn("Fed \u00b7 3 animals", self.c.get("/history").text)
         page = self.c.get("/history?animal=2&kind=shed").text
-        self.assertIn("Good shed", page)
+        self.assertIn("Shed complete", page)
         self.assertNotIn("Fed \u00b7", page)
 
     def test_charts_handle_little_and_flat_data(self):
