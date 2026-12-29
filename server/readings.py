@@ -41,13 +41,6 @@ def connect(database: str) -> sqlite3.Connection:
     con.execute("PRAGMA journal_mode = WAL")
     con.execute("PRAGMA synchronous = NORMAL")
     con.executescript("".join(f"CREATE TABLE IF NOT EXISTS {name} {COLUMNS}" for name in TABLES))
-    if not con.execute("PRAGMA user_version").fetchone()[0]:
-        con.execute("BEGIN IMMEDIATE")
-        if not con.execute("PRAGMA user_version").fetchone()[0]:  # history from before there was an hourly table
-            con.execute(f"INSERT INTO hourly SELECT address, animal_id, at / {HOUR} * {HOUR}, SUM(heard), {MERGED} "
-                        "FROM readings GROUP BY 1, 2, 3")
-            con.execute("PRAGMA user_version = 1")
-        con.commit()
     return con
 
 

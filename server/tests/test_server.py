@@ -439,17 +439,6 @@ class Web(unittest.TestCase):
         self.assertEqual(list(folder.iterdir()), [])
         self.assertEqual(self.c.get("/").text.count("<img"), 0)
 
-    def test_an_older_single_photo_joins_the_gallery(self):
-        self.add()
-        path = os.path.join(self.dir.name, "t.db")
-        con = db.connect(path)
-        con.execute("UPDATE animals SET photo = '1-abc.jpg'")
-        con.commit()
-        con.close()
-        db.init(path)
-        db.init(path)
-        self.assertEqual(self.main("/animals/1/photos").count("<img"), 1)
-
     @mock.patch.object(video, "_restarted", return_value=True)
     @mock.patch.object(video, "_ask")
     def test_cameras_are_checked_then_saved(self, ask, _):
@@ -623,17 +612,6 @@ class Web(unittest.TestCase):
             self.assertEqual([r[0] for r in con.execute(f"SELECT temp FROM {table} ORDER BY at")], [60, 70])
         con.close()
 
-    def test_older_history_joins_the_hourly_table(self):
-        self.past((0, 70, 40), (60, 80, 40), (120, 90, 40))
-        con = readings.connect(os.path.join(self.dir.name, "t.db"))
-        before = [tuple(r) for r in con.execute("SELECT * FROM hourly")]
-        con.executescript("DROP TABLE hourly; PRAGMA user_version = 0;")
-        con.close()
-        for _ in range(2):  # the second time changes nothing
-            con = readings.connect(os.path.join(self.dir.name, "t.db"))
-            self.assertEqual([tuple(r) for r in con.execute("SELECT * FROM hourly")], before)
-            con.close()
-
     def hear(self, address="aa:bb:cc:00:1a:51", name="GVH5075_1A51", **over):
         con = db.connect(os.path.join(self.dir.name, "t.db"))
         db.hear(con, dict(dict(address=address, name=name, temp_f=91.8, humidity=41, battery=61, rssi=-79, at=self.now), **over))
@@ -701,53 +679,13 @@ class Upgrade(unittest.TestCase):
             path = os.path.join(tmp, "old.db")
             con = sqlite3.connect(path)
             con.executescript("CREATE TABLE animals (id INTEGER PRIMARY KEY, name TEXT NOT NULL, interval_days INTEGER NOT NULL, "
-                              "two_buttons INTEGER NOT NULL DEFAULT 0, retired_at INTEGER);"
+                              "retired_at INTEGER);"
                               "INSERT INTO animals (name, interval_days) VALUES ('Noodle', 7);")
             con.close()
             for _ in range(2):  # and starting again is harmless
                 page = server.create_app(path).test_client().get("/")
                 self.assertIn(b"Noodle", page.data)
                 self.assertEqual(server.create_app(path).test_client().get("/animals/1").status_code, 200)
-
-    def test_care_accepts_new_kinds_after_the_upgrade(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            path = os.path.join(tmp, "old.db")
-            schema = db.SCHEMA.replace("kind TEXT NOT NULL, -- one of care.KINDS",
-                                       "kind TEXT NOT NULL CHECK (kind IN ('clean', 'weight', 'shed', 'note')),")
-            con = sqlite3.connect(path)
-            con.executescript(schema)
-            con.execute("INSERT INTO animals (name, interval_days) VALUES ('Noodle', 7)")
-            con.execute("INSERT INTO care (id, animal_id, kind, at, detail) VALUES (5, 1, 'clean', 1000, 'Full clean')")
-            con.execute("INSERT INTO presses VALUES ('press', 5)")
-            con.commit()
-            con.close()
-            for _ in range(2):
-                db.init(path)
-            con = db.connect(path)
-            self.assertEqual(tuple(con.execute("SELECT id, kind, detail FROM care").fetchone()), (5, "clean", "Full clean"))
-            self.assertEqual(con.execute("SELECT care_id FROM presses").fetchone()[0], 5)
-            con.execute("INSERT INTO care (animal_id, kind, at) VALUES (1, 'handled', 2000)")
-            con.execute("DELETE FROM care WHERE id = 5")
-            self.assertIsNone(con.execute("SELECT care_id FROM presses").fetchone()[0])
-            con.close()
-
-    def test_single_ranges_become_named_ones(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            path = os.path.join(tmp, "old.db")
-            db.init(path)
-            con = db.connect(path)
-            for column in db.LIMITS:
-                con.execute(f"ALTER TABLE animals ADD COLUMN {column} REAL")
-            con.execute("INSERT INTO animals (name, interval_days, temp_min, temp_max) VALUES ('Noodle', 7, 80, 100)")
-            con.execute("INSERT INTO animals (name, interval_days) VALUES ('Plain', 7)")
-            con.commit()
-            con.close()
-            for _ in range(2):
-                db.init(path)
-            con = db.connect(path)
-            self.assertEqual([tuple(r) for r in con.execute("SELECT * FROM ranges")], [(1, 1, "Enclosure", 80, 100, None, None)])
-            self.assertEqual(con.execute("SELECT COUNT(*) FROM animals").fetchone()[0], 2)
-            con.close()
 
 
 class Backup(unittest.TestCase):

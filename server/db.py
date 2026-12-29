@@ -1,5 +1,4 @@
 """SQLite storage. All times are UTC epoch seconds."""
-import re
 import sqlite3
 import time
 from pathlib import Path
@@ -29,8 +28,7 @@ CREATE TABLE IF NOT EXISTS events (
     at INTEGER NOT NULL,
     source TEXT NOT NULL,
     client_id TEXT UNIQUE,
-    undone_at INTEGER,
-    undo_client_id TEXT UNIQUE
+    undone_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS events_by_animal ON events (animal_id, type, at);
 CREATE TABLE IF NOT EXISTS care (
@@ -154,27 +152,6 @@ def init(path: str) -> None:
             if name not in have:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS sensor_address ON sensors (address)")
-    old = con.execute("SELECT sql FROM sqlite_master WHERE name = 'care'").fetchone()[0]
-    if "CHECK (kind" in old:
-        # The table used to list the kinds it allowed. SQLite can only drop that by copying the table.
-        new = re.sub(r" CHECK \(kind IN \([^)]*\)\)", "", old).replace("TABLE care", "TABLE care_new", 1)
-        con.commit()
-        con.executescript(f"""PRAGMA foreign_keys = OFF; BEGIN; {new};
-            INSERT INTO care_new SELECT * FROM care; DROP TABLE care; ALTER TABLE care_new RENAME TO care;
-            CREATE INDEX care_by_animal ON care (animal_id, kind, at); COMMIT; PRAGMA foreign_keys = ON;""")
-    animals = {r["name"] for r in con.execute("PRAGMA table_info(animals)")}
-    if "two_buttons" in animals:  # every tag has the same buttons now
-        con.execute("ALTER TABLE animals DROP COLUMN two_buttons")
-    if "temp_min" in animals:
-        # Each animal used to have a single range. It becomes one named range.
-        limits = ", ".join(LIMITS)
-        con.execute(f"INSERT INTO ranges (animal_id, name, {limits}) SELECT id, 'Enclosure', {limits} FROM animals "
-                    f"WHERE COALESCE({limits}) IS NOT NULL")
-        for column in LIMITS:
-            con.execute(f"ALTER TABLE animals DROP COLUMN {column}")
-    # animals.photo is the highlight. Before galleries it was the only photo.
-    con.execute("INSERT OR IGNORE INTO photos (animal_id, name, added_at) "
-                "SELECT id, photo, ? FROM animals WHERE photo IS NOT NULL", (int(time.time()),))
     con.executemany("INSERT OR IGNORE INTO settings VALUES (?, ?)", DEFAULTS.items())
     con.commit()
     con.close()
