@@ -142,6 +142,9 @@ thead th { color: var(--soft); }
 .sheet { max-width: none; margin: 0; scroll-margin-top: 110px; }
 .sheet p, .sheet h3 { margin: 0; }
 .found { max-width: 620px; }
+.steps { max-width: 620px; padding-left: 24px; }
+.steps li { padding: 4px 0; }
+.steps + p { max-width: 620px; }
 .found b { font-size: 1.3rem; }
 .switch { padding: 2px 14px; border: 1px solid var(--line); border-radius: 99px; color: var(--soft); }
 .switch.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }

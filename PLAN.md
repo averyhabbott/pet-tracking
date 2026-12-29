@@ -1,20 +1,20 @@
 # Pet Feeding Display — Plan
 
-_Last updated: 2026-12-27_
+_Last updated: 2026-12-28_
 
 ## Goal
-A status tag at each enclosure that shows FED or HUNGRY. Pressing a button on the tag logs a feeding. Feeding state is shared between both keepers, at home or away. This replaces SnekLog (decided 2026-12-26).
+A status tag at each enclosure that shows whether the animal needs feeding, cleaning or handling. Pressing a button on the tag logs a feeding or handling. This is shared between both keepers, at home or away. This replaces SnekLog (decided 2026-12-26).
 
 ## Architecture
 - **Tags:** one CrowPanel e-paper board per enclosure, all running the same firmware. Each tag talks to the Pi over WiFi using HTTP.
 - **Pi 4 (server):** Python + SQLite. It is the source of truth for animals, schedules, tag assignments and the event log. It serves a web page for the dashboard and for settings.
 - **Dashboard:** the Pi's web page. Later, a 7" touchscreen on the Pi will show it in a full-screen browser.
 - **Access away from home:** Tailscale (private VPN) on the Pi and both keepers' phones, opening the same web page. No router ports are opened. Tags keep using home WiFi. If the Pi or home internet is down, there is no access from away.
-- **SnekLog:** being replaced, so no sync. Keep using it until backups run and its history is moved over.
+- **SnekLog:** replaced, so no sync. Its history was imported on 2026-12-27 and nightly backups run.
 - **No MQTT broker.** Plain HTTP is enough.
 
 ### Server (`server/`)
-- nginx on port 80 is the only thing the network reaches (`server/nginx.conf`, Avery, 2026-12-27). It passes `/video/` to go2rtc (1984) and everything else to Flask + waitress (8081); both listen on the Pi only. All run by systemd. The database is `/var/lib/pet-tracking/pets.db`, outside the repo.
+- nginx on port 80 is the only thing the network reaches (`server/nginx.conf`, Avery, 2026-12-27). It passes `/video/api/ws` to go2rtc (1984) and everything else to Flask + waitress (8081); both listen on the Pi only. All run by systemd. The database is `/var/lib/pet-tracking/pets.db`, outside the repo.
 - Install or update on the Pi: `bash server/install.sh` as the normal user.
 - Tests: `python server/tests/test_server.py`.
 - No login. Anyone on the home network can use it, so don't expose the port to the internet. Away from home, use Tailscale only.
@@ -70,7 +70,7 @@ The same on every tag. Each on-screen label sits on the right edge beside its re
   - The labels: UNDO FEED, UNDO HANDLE, UNDO CLEAN, UNDO REFUSED FOOD, UNDO IN SHED, UNDO SHED COMPLETE. The FEED label never changes.
   - The 5 seconds start once the undo label is on the screen. The bottom button is ignored until then, so a press meant for HANDLE can't cancel something by surprise.
   - A status that changes does so at once, in the same redraw as the label, and goes back if the entry is canceled.
-  - Entries made from the menu return to the main screen. The "logged" screen goes away.
+  - Entries made from the menu return to the main screen. There is no separate "logged" screen.
   - NOT SENT and OFFLINE are hidden while an undo label is up, because the longest labels need that space.
   - FEED and the switch keep working during the 5 seconds. Using one keeps and sends the first entry, and a new entry gets its own undo label. HANDLE has to wait for its label to come back.
   - The press is saved on the tag straight away, so it's still sent after a power cut.
@@ -96,15 +96,15 @@ The same on every tag. Each on-screen label sits on the right edge beside its re
 - **HAPPY / LONELY / IN SHED (decided 2026-12-28):** each animal gets an optional handle interval in days, set on its page.
   - LONELY from 5:00 AM on the day handling is due, or if it was never handled; HAPPY otherwise. HANDLE resets it. With no interval it's never LONELY.
   - IN SHED replaces both from an "in shed" entry until a "shed complete" entry. HANDLE still logs and resets the interval during a shed. If the interval ran out meanwhile, LONELY shows straight after.
-  - The web page gets a due icon for handling (a hand), like the ones for feeding and cleaning. Animals in shed are left out of it.
-  - The app and database will only have those two shed entries (the four existing "Good shed" entries become "Shed complete"). Pre-shed and the good, partial and stuck types go away.
+  - The web page has a due icon for handling (a hand), like the ones for feeding and cleaning. Animals in shed are left out of it.
+  - Those are the only two shed entries. They replaced pre-shed and the good, partial and stuck types.
 - **QR code (decided 2026-12-28):** opens the full animal page at `http://critterdex.local/animals/<id>`, so a pet sitter on the house WiFi can scan it. To test: an Android phone, because some may not open `.local` addresses.
 
 ## Tag behavior
 - Nothing is sent until its 5 seconds for undo are over.
 - Deep-sleeps between wakes. Wakes on:
   - a button press
-  - 5:00 AM on the due date
+  - 5:00 AM, when statuses change
   - a regular check-in (time sync, config changes and feedings logged elsewhere). Every 15 minutes while on USB power, set on the Settings page; lengthen it if tags move to battery.
 - Button presses made while offline are queued and sent when the tag reconnects. The tag shows NOT SENT and retries every minute for 5 minutes, then every 15 minutes.
 - WiFi work runs in the background, so buttons respond while a tag is sending. The tag shows SYNCING after "update" is chosen in the menu, until the Pi answers.
@@ -163,7 +163,7 @@ Schematics, manuals and example code. Vendor PDFs are kept locally in `CrowPanel
 
 ## Build order
 1. Pi server: database, tag API, dashboard and settings web page. Done: installed and running on the Pi (2026-12-26).
-2. Tag firmware: display driver, buttons, WiFi, sleep/wake. Written and flashed to both boards (2026-12-26); the 4.2" has had 1.4.0 since 2026-12-27. Real presses of FED, REFUSED and undo work. Tests put off for now: a press while the Pi is offline, the 5:00 AM change to HUNGRY, and the server starting after a Pi reboot. 2.0.0 (the new layout, QR code, undo and menu) has been on the 4.2" since 2026-12-28, flashed from a PC for testing.
+2. Tag firmware: display driver, buttons, WiFi, sleep/wake. Written and flashed to both boards (2026-12-26); the 4.2" has had 1.4.0 since 2026-12-27. Tests put off for now: a press while the Pi is offline, the 5:00 AM change to HUNGRY, and the server starting after a Pi reboot. 2.0.0 (the new layout, QR code, undo and menu) has been on the 4.2" since 2026-12-28, flashed from a PC for testing.
 3. Bring up the first tags on USB. Done (2026-12-26).
 4. Battery validation: polarity, sleep current, low-battery cutoff.
 5. Order the remaining tags, all 4.2". Buy them all in one batch to avoid hardware variation.
@@ -179,12 +179,15 @@ Replacing SnekLog comes before the touchscreen, and doesn't wait for steps 4 and
 ## Cameras, sensors and outlets
 Goal: show live camera video, temperature and humidity, and switched outlets on the dashboard. This is part of the reason for going fully local.
 
-**Cameras:** TP-Link Tapo (C210 and similar), one per enclosure. IP addresses and the camera login are in the git-ignored `.cameras`.
+**Cameras:** TP-Link Tapo (C210 and similar), one per enclosure. Added on the web page under Settings, Cameras (2026-12-28).
 - Tested from the Pi on 2026-12-27 with Cordelia's, Graham's and Jack's cameras: login works and both streams are readable over RTSP (port 554; ONVIF is on 2020). The ports stay closed until a Camera Account is set up in the Tapo app.
 - `stream1` is 2304x1296 (1920x1080 on Jack's) and `stream2` is 640x360, both H.264 at 25 fps. Browsers play H.264, so the Pi shouldn't need to convert video.
 - TP-Link allows only two of SD recording, Tapo Care and third-party streaming at once. We use SD recording and no Tapo Care, so streaming fits.
-- go2rtc 1.11.0 is on the Pi as the relay to browsers (2026-12-27): service `pet-tracking-video`, settings and camera login in `/etc/go2rtc/go2rtc.yaml` (root only). Installed by hand, so `server/install.sh` doesn't cover it yet. It starts at boot.
-  - Browsers reach it through nginx at `/video/`, with no login, like the dashboard. Player files are in `/usr/local/share/pet-tracking-video`. go2rtc's settings pages stay off because they can expose the camera login.
+- **Adding a camera** (Avery, 2026-12-28): the page explains the Camera Account steps in the Tapo app, then asks for the animal and IP address. The login can be left blank to reuse another camera's. The Pi logs in and asks for both streams before saving, and says what's wrong if it can't (`server/video.py`).
+  - Addresses and logins are in `/var/lib/pet-tracking/video/cameras.json`, readable only by the server's user. They're **not backed up on purpose**, so after a rebuild each camera shows "needs its address and login".
+  - The menu names in the instructions are from TP-Link's support pages. The Third-Party Compatibility tip is from a TP-Link forum reply and hasn't been checked in the app.
+- go2rtc 1.11.0 relays the video to browsers: service `pet-tracking-video`, settings in `server/go2rtc.yaml`, all installed by `server/install.sh`. systemd restarts it when `cameras.json` changes, which interrupts every camera for a second or two.
+  - Browsers reach only its video address, through nginx, with no login, like the dashboard. Its settings pages stay off because they can expose the camera login. The player files are in `server/static/video`.
   - Plays in Edge on a PC, muted from the start so it autoplays. Low and high quality both work.
   - All three low-quality streams plus one high-quality stream ran at a full 25 fps for 40 s, using about 6% of one CPU core.
 - Built into the dashboard, with cameras assigned to animals on the web page: done (2026-12-27).
@@ -211,16 +214,16 @@ Modeled on SnekLog's collection page, always dark. On the Pi since 2026-12-27. A
   - Tiles also show cleaning, weighing and handling when they're due, and in shed. The Feeding list page (opened from the Feeding panel's header) groups what's due by food and logs several animals at once.
 - **Animal page:** facts, a status card each for feeding, full clean, weight, shed and handling, Feed/Refused/Undo with the usual meal, live camera, sensors, a timeline, a weight chart, custom reminders and history.
 - **Records:** a month calendar (logged, due, overdue, and likely repeats) the full history with filters, and custom reminders.
-- **Care records:** cleaning, weights, sheds, handling and notes are in the `care` table; feedings stay in `events`, and an undo from a tag names the exact entry it removes. Any entry can be added, edited or removed with a date and time. Only a "Full clean" resets the cleaning reminder. Cleaning is now called Maintenance (Avery, 2026-12-27). Handling has an optional interval (2026-12-28). SnekLog had none logged, so none was imported.
+- **Care records:** cleaning, weights, sheds, handling and notes are in the `care` table; feedings stay in `events`. Undo on the web page removes the latest feeding or refusal; a tag undoes an entry before sending it. Any entry can be added, edited or removed with a date and time. Only a "Full clean" resets the cleaning reminder. Cleaning is now called Maintenance (Avery, 2026-12-27). Handling has an optional interval (2026-12-28). SnekLog had none logged, so none was imported.
 - **Usual meal:** each animal has one, and Feed on a tag or the web page logs it.
 - **Left out of SnekLog's features:** clutches, reports and cage cards, shopping list, medications (Avery, 2026-12-27: leave alone for now; a Health reminder covers simple cases).
-- **Webcams:** every camera live and muted; tap one for high quality. go2rtc serves the player (`server/video/embed.html`), which the dashboard shows in a frame. A browser set to block all autoplay, muted video included, shows "No video from this camera"; allow autoplay for the site (found in Firefox, 2026-12-27).
+- **Webcams:** every camera live and muted; tap one for high quality. The dashboard has its own player (`server/static/video/embed.html`), shown in a frame. A browser set to block all autoplay, muted video included, shows "No video from this camera"; allow autoplay for the site (found in Firefox, 2026-12-27).
 - **Environment:** each animal has named temperature and humidity ranges (Bask, Enclosure, Hide and so on), kept in its settings. A sensor is assigned to an animal, then to one of that animal's ranges, and is checked against it. No range means no warnings (Avery, 2026-12-27). Outlets only show their state until we know what the Govee models allow.
 - **Sensor graphs:** each added sensor's page opens on the last 4 hours, with buttons for 60 minutes, 4, 12 and 24 hours, week, month and year, plus any start and end date and time. `server/readings.py` keeps one row per sensor per minute for 24 months, then deletes it (Avery, 2026-12-27); ten sensors need 1-2 GB of the 32 GB card. Rows are stored with the animal the sensor was on at the time. An hourly copy keeps long graphs quick. It's in its own file, `/var/lib/pet-tracking/readings.db`, and **isn't backed up on purpose** (Avery, 2026-12-27).
   - Sensor cards (animal page and Environment) are one link to the sensor's page. Their graph shows the last 4 hours of temperature (scale on the left) and humidity (scale on the right). Every graph's scale runs from the lowest to the highest of the readings and the range's limits (Avery, 2026-12-27).
   - The listener saves once a minute, to spare the memory card. While the "Add a sensor" page is open it saves the latest readings every 5 seconds, so they can be matched to a sensor's screen.
 - **Photos:** each animal has a gallery with as many photos as you like. One is the highlight, shown on Home and everywhere else (`animals.photo`; the rest are in the `photos` table). Files are in `/var/lib/pet-tracking/photos`, included in the nightly backup.
-- Still to do: go2rtc setup from a script; add a camera by IP address on the web page (today its stream must already be in go2rtc's settings); outlet status. Govee sensors and the SnekLog import are done (2026-12-27).
+- Still to do: outlet status. Govee sensors and the SnekLog import are done (2026-12-27).
 - **SnekLog's data is the correct data.** The eight animals' profiles, usual meals, reminders, target ranges and main photos were imported on 2026-12-27. So was the history, which replaced all the example entries.
 
 ## Open items
@@ -237,6 +240,9 @@ Modeled on SnekLog's collection page, always dark. On the Pi since 2026-12-27. A
 - [Done 2026-12-27, on the 4.2"] Migrate "Refused" button to up/down menu on tags, replace with "Maintenance" button to log enclosure maintenance.  With the "Refused" tucked away, there's no reason to differentiate tag types - all animals will now get fed & refused (all animals get maintenance as well).
 - [Done 2026-12-27] Help get this transformed into an easy one-click 'mobile app' type approach on IOS. The app is named Critterdex and has its own icon (`server/static/icon.svg`; the PNGs are made from it). Adding it to the home screen opens it full screen. Use the Tailscale address, which works on and off the home WiFi.
 - Embed camera controls (all cameras are PTZ)
+- Onboard outlets.  Start with read-only (reading status from outlets).  Not sure if there's any reason to expand this to control, but maybe.
+- Onboard thermostats (different brand, need to identify if this is possible)
+- Alerting/notification (push, text, e-mail, ???)
 
 ## Notes for Claude
 - Temporary things to deal with later go in DEBT.md, not here.

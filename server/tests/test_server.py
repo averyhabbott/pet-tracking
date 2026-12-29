@@ -22,6 +22,7 @@ import feeding
 import govee
 import readings
 import reminders
+import video
 
 TZ, FIVE = ZoneInfo("America/Chicago"), time(5)
 MAC = "aa:bb:cc:dd:ee:ff"
@@ -449,18 +450,42 @@ class Web(unittest.TestCase):
         db.init(path)
         self.assertEqual(self.main("/animals/1/photos").count("<img"), 1)
 
-    def test_cameras_follow_their_animal(self):
+    @mock.patch.object(video, "_restarted", return_value=True)
+    @mock.patch.object(video, "_ask")
+    def test_cameras_are_checked_then_saved(self, ask, _):
         self.add()
-        self.assertEqual(self.c.post("/cameras", data=dict(name="Cam", stream="rtsp://x")).status_code, 400)
-        self.c.post("/cameras", data=dict(name="Cam", stream="noodle", animal_id=1))
-        for path in ("/webcams", "/animals/1"):
-            self.assertIn("/video/embed.html?src=noodle", self.c.get(path).text)
-        self.assertIn("src=noodle_hd", self.c.get("/webcams/1").text)
-        self.c.post("/animals/1/retire")
-        self.assertNotIn("Noodle", self.c.get("/webcams").text)
-        self.c.post("/cameras/1", data=dict(remove=1))
+        form = dict(ip="192.168.1.20", animal_id=1, username="keeper", password="p@ss:w/${x}")
+        challenge = 'RTSP/1.0 401 Unauthorized\nWWW-Authenticate: Digest realm="r", nonce="n"\n'
+        ask.return_value = (401, challenge)
+        r = self.c.post("/cameras/add", data=form)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("accept that username", r.text)
+        self.assertNotIn("p@ss", r.text)
         self.assertIn("No cameras yet", self.c.get("/webcams").text)
-        self.assertEqual(self.c.get("/webcams/1").status_code, 404)
+        ask.side_effect = ConnectionRefusedError
+        self.assertIn("video is turned off", self.c.post("/cameras/add", data=form).text)
+        self.assertIn("on your home network", self.c.post("/cameras/add", data=form | dict(ip="8.8.8.8")).text)
+        ask.side_effect = lambda ip, url, extra: (200, "") if extra else (401, challenge)
+        self.assertEqual(self.c.post("/cameras/add", data=form).location, "/webcams/1")
+        path = os.path.join(self.dir.name, "t.db")
+        (stream, saved), = video.saved(path).items()
+        self.assertEqual(saved, ("192.168.1.20", "keeper", "p@ss:w/${x}"))
+        self.assertNotIn("${", video.cameras_file(path).read_text())  # go2rtc would fill it in
+        for page in ("/webcams", "/animals/1"):
+            self.assertIn(f"embed.html?src={stream}", self.c.get(page).text)
+        self.assertIn(f"src={stream}_hd", self.c.get("/webcams/1").text)
+        self.assertIn("already uses that address", self.c.post("/cameras/add", data=form).text)
+        # A second camera can use the first one's login, and a new name alone isn't checked again.
+        self.c.post("/cameras/add", data=dict(ip="192.168.1.21", name="Door"))
+        self.assertEqual({s[1:] for s in video.saved(path).values()}, {("keeper", "p@ss:w/${x}")})
+        ask.side_effect = OSError
+        self.assertEqual(self.c.post("/cameras/2", data=dict(ip="192.168.1.21", name="Gate")).status_code, 302)
+        self.assertIn("reach a camera", self.c.post("/cameras/2", data=dict(ip="192.168.1.22", name="Gate")).text)
+        self.c.post("/cameras/2", data=dict(remove=1))
+        self.assertEqual(list(video.saved(path)), [stream])
+        self.c.post("/animals/1/retire")
+        self.assertIn("Unassigned", self.c.get("/cameras").text)
+        self.assertEqual(self.c.get("/webcams/2").status_code, 404)
 
     def test_old_readings_give_no_warning(self):
         self.add()

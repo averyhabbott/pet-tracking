@@ -18,6 +18,7 @@ import feeding
 import flash as flasher
 import readings
 import reminders
+import video
 
 MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
 MAX_EVENTS = 200
@@ -28,7 +29,6 @@ STALE_READING = 30 * 60
 NEARBY = 10 * 60  # sensors heard this recently can be added
 LISTENING = 2 * 60  # none heard for this long: the listener has probably stopped
 LOW_BATTERY = 15
-STREAM = re.compile(r"[a-z0-9_-]{1,40}")
 SEXES = ("", "Male", "Female")
 BRED = ("", "Captive bred", "Wild caught")
 BACKUP_LATE = 60 * 60 * 60  # 2.5 days, so one missed night doesn't warn
@@ -295,13 +295,6 @@ def photo_list(animal_id: int):
     """An animal's photos: the highlight, then the newest first."""
     return get_db().execute("SELECT p.*, p.name = a.photo AS highlight FROM photos p JOIN animals a ON a.id = p.animal_id "
                             "WHERE p.animal_id = ? ORDER BY highlight DESC, p.added_at DESC, p.id DESC", (animal_id,)).fetchall()
-
-
-def camera_form():
-    name, stream = request.form.get("name", "").strip(), request.form.get("stream", "").strip()
-    if not 1 <= len(name) <= 40 or not STREAM.fullmatch(stream):
-        abort(400, "Enter a name, and a stream name using only a-z, 0-9, - and _.")
-    return name, stream, active_animal_id()
 
 
 def sensor_form() -> dict:
@@ -950,26 +943,67 @@ def create_app(database: str) -> Flask:
 
     @app.get("/cameras")
     def camera_settings():
-        return render_template("cameras.html", cameras=cameras(), animals=active_animals())
+        return render_template("cameras.html", cameras=cameras(), saved=video.saved(database))
 
-    @app.post("/cameras")
+    def camera_page(camera=None):
+        """The add and change pages. A camera's address and login are only saved once it sends video."""
+        con, error, streams = get_db(), None, video.saved(database)
+        now = streams.get(camera["stream"]) if camera else None
+        shared = next(iter(streams.values()), None)
+        name, animal_id = (camera["name"], camera["animal_id"]) if camera else ("", request.args.get("animal", type=int))
+        ip = now[0] if now else ""
+        if request.method == "POST":
+            animal_id, name, ip = active_animal_id(), text_field("name", 40), request.form.get("ip", "").strip()
+            user, password = request.form.get("username", "").strip(), request.form.get("password", "")
+            try:
+                if not name and animal_id is None:
+                    raise video.CameraError("Pick an animal or enter a name.")
+                name, ip = name or find_animal(animal_id)["name"], video.home_address(ip)
+                if bool(user) != bool(password):
+                    raise video.CameraError("Enter both the username and the password, or leave both blank.")
+                login = (user, password) if user else (now or shared or ())[1:]
+                if not login:
+                    raise video.CameraError("Enter the Camera Account username and password from step 1.")
+                stream, wanted = camera["stream"] if camera else video.new_stream(), (ip, *login)
+                taken = next((c["name"] for c in cameras() if c["stream"] != stream
+                              and streams.get(c["stream"], ("",))[0] == ip), None)
+                if taken:
+                    raise video.CameraError(f"{taken} already uses that address.")
+                if wanted != now:
+                    video.check(*wanted)
+            except video.CameraError as e:
+                error = str(e)
+            else:
+                playing = wanted == now or video.save(database, stream, wanted)
+                if camera:
+                    con.execute("UPDATE cameras SET name = ?, animal_id = ? WHERE id = ?", (name, animal_id, camera["id"]))
+                    camera_id = camera["id"]
+                else:
+                    camera_id = con.execute("INSERT INTO cameras (name, stream, animal_id) VALUES (?, ?, ?)",
+                                            (name, stream, animal_id)).lastrowid
+                con.commit()
+                flash(("Saved." if camera else f"{name} added.") + (
+                    "" if playing else " The video program didn't restart, so it may not play yet. "
+                                       "Run bash server/install.sh on the Pi."))
+                return redirect(url_for("webcam", camera_id=camera_id))
+        return render_template("camera_edit.html", c=camera, name=name, animal_id=animal_id, ip=ip, ip_saved=bool(now),
+                               shared=bool(shared), error=error, animals=active_animals()), 400 if error else 200
+
+    @app.route("/cameras/add", methods=["GET", "POST"])
     def add_camera():
-        con = get_db()
-        con.execute("INSERT INTO cameras (name, stream, animal_id) VALUES (?, ?, ?)", camera_form())
-        con.commit()
-        flash("Camera added.")
-        return redirect(url_for("camera_settings"))
+        return camera_page()
 
-    @app.post("/cameras/<int:camera_id>")
+    @app.route("/cameras/<int:camera_id>", methods=["GET", "POST"])
     def edit_camera(camera_id):
         con = get_db()
-        if request.form.get("remove"):
-            con.execute("DELETE FROM cameras WHERE id = ?", (camera_id,))
-        elif not con.execute("UPDATE cameras SET name = ?, stream = ?, animal_id = ? WHERE id = ?",
-                             (*camera_form(), camera_id)).rowcount:
-            abort(404)
+        camera = con.execute("SELECT * FROM cameras WHERE id = ?", (camera_id,)).fetchone() or abort(404)
+        if not request.form.get("remove"):
+            return camera_page(camera)
+        con.execute("DELETE FROM cameras WHERE id = ?", (camera_id,))
         con.commit()
-        flash("Camera removed." if request.form.get("remove") else "Saved.")
+        if camera["stream"] in video.saved(database):
+            video.save(database, camera["stream"], None)
+        flash("Camera removed.")
         return redirect(url_for("camera_settings"))
 
     @app.route("/settings", methods=["GET", "POST"])

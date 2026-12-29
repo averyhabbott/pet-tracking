@@ -1,0 +1,9 @@
+# Settings for go2rtc, the camera relay. The cameras themselves are in cameras.json (see video.py).
+# Only the video address is on. go2rtc's own pages stay off because they show the camera logins.
+app:
+  modules: [api, ws, rtsp, mp4]
+api:
+  listen: "127.0.0.1:1984"
+  allow_paths: [/api/ws]
+rtsp:
+  listen: ""

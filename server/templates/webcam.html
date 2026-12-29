@@ -3,5 +3,5 @@
 {% block body %}
 <header class="title"><h1>{{ c.animal or c.name }}</h1>
 <p><a href="{{ url_for('webcams') }}">All webcams</a>{% if c.animal_id %} &middot; <a href="{{ url_for('animal_page', animal_id=c.animal_id) }}">{{ c.animal }}'s page</a>{% endif %}</p></header>
-<div class="cam big"><iframe src="/video/embed.html?src={{ c.stream|urlencode }}_hd&controls" title="{{ c.animal or c.name }} live" allowfullscreen></iframe></div>
+<div class="cam big"><iframe src="{{ url_for('static', filename='video/embed.html') }}?src={{ c.stream|urlencode }}_hd&controls" title="{{ c.animal or c.name }} live" allowfullscreen></iframe></div>
 {% endblock %}

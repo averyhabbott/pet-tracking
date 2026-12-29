@@ -39,7 +39,7 @@
 {% if cameras or sensors or outlets %}<h2>Right now</h2>
 <div class="now">{% for c in cameras %}{% include "_camera.html" %}{% endfor %}
 {% if sensors or outlets %}<div>{% include "_environment.html" %}{% if outlets %}{% include "_outlets.html" %}{% endif %}</div>{% endif %}</div>{% endif %}
-{% if not animal.retired_at %}<p class="add"><a class="button" href="{{ url_for('find_sensor', animal=animal.id) }}">Add a sensor</a></p>{% endif %}
+{% if not animal.retired_at %}<p class="add"><a class="button" href="{{ url_for('find_sensor', animal=animal.id) }}">Add a sensor</a>{% if not cameras %} <a class="button" href="{{ url_for('add_camera', animal=animal.id) }}">Add a camera</a>{% endif %}</p>{% endif %}
 
 <header class="title charts"><h2 id="charts">Timeline</h2>
 <p class="tabs">{% for key, label, n in [('3', '3 mo', 3), ('12', '12 mo', 12), ('all', 'All', none)] %}<a href="?range={{ key }}#charts"{% if months == n %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</p></header>

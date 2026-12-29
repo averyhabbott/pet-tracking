@@ -4,6 +4,6 @@
 {% if cameras %}<header class="title"><p>Tap one for high quality</p></header>{% endif %}
 <div class="cams">
 {% for c in cameras %}{% include "_camera.html" %}
-{% else %}<p>No cameras yet. <a href="{{ url_for('camera_settings') }}">Add one</a>.</p>{% endfor %}
+{% else %}<p>No cameras yet. <a href="{{ url_for('add_camera') }}">Add one</a>.</p>{% endfor %}
 </div>
 {% endblock %}

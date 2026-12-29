@@ -2,6 +2,7 @@
 # Install or update the feeding server on the Pi. Run as your normal user:
 #   bash server/install.sh
 # nginx serves the dashboard and the cameras on port 80 (nginx.conf).
+# go2rtc relays the cameras' video, and restarts by itself when a camera is added on the web page (video.py).
 # It also installs the Bluetooth listener for temperature sensors and turns Bluetooth on.
 # It also sets up PlatformIO, which builds the tag firmware and flashes tags plugged in by USB. The first
 # time, that downloads the compiler and takes a while.
@@ -53,9 +54,66 @@ RestartSec=10
 [Install]
 WantedBy=multi-user.target
 UNIT
+
+GO2RTC_VERSION=1.11.0
+GO2RTC_SHA256=876cb62cd9140e8bb21db02b4539d44aed5b565bc24996cb94f8b9e87ea035f0
+if ! echo "$GO2RTC_SHA256  /usr/local/bin/go2rtc" | sha256sum --check --status 2>/dev/null; then
+  [ "$(uname -m)" = aarch64 ] || { echo "Camera video needs 64-bit Raspberry Pi OS."; exit 1; }
+  new=$(mktemp)
+  curl -fsSL -o "$new" "https://github.com/AlexxIT/go2rtc/releases/download/v$GO2RTC_VERSION/go2rtc_linux_arm64"
+  echo "$GO2RTC_SHA256  $new" | sha256sum --check --quiet
+  sudo install -m 755 "$new" /usr/local/bin/go2rtc
+  rm -f "$new"
+fi
+# The camera logins are in cameras.json. systemd hands go2rtc a copy, since it runs as a user with no access.
+sudo tee /etc/systemd/system/pet-tracking-video.service >/dev/null <<UNIT
+[Unit]
+Description=Pet Tracking camera relay (go2rtc)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+DynamicUser=yes
+LoadCredential=go2rtc.yaml:$PWD/go2rtc.yaml
+LoadCredential=cameras.json:/var/lib/pet-tracking/video/cameras.json
+ExecStart=/usr/local/bin/go2rtc -config %d/go2rtc.yaml -config %d/cameras.json
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+sudo tee /etc/systemd/system/pet-tracking-video-reload.service >/dev/null <<UNIT
+[Unit]
+Description=Restart the camera relay after a camera is added or changed
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl restart pet-tracking-video.service
+UNIT
+sudo tee /etc/systemd/system/pet-tracking-video-reload.path >/dev/null <<UNIT
+[Unit]
+Description=Watch the list of cameras
+
+[Path]
+PathChanged=/var/lib/pet-tracking/video/cameras.json
+
+[Install]
+WantedBy=multi-user.target
+UNIT
 sudo systemctl daemon-reload
-sudo systemctl enable pet-tracking pet-tracking-sensors
+sudo systemctl enable pet-tracking pet-tracking-sensors pet-tracking-video pet-tracking-video-reload.path
 sudo systemctl restart pet-tracking
+cameras=/var/lib/pet-tracking/video/cameras.json
+[ -e "$cameras" ] || (umask 077; mkdir -p "${cameras%/*}"; echo '{"streams": {}}' > "$cameras")
+sudo systemctl restart pet-tracking-video-reload.path pet-tracking-video
 
 [ -x /usr/sbin/nginx ] || { sudo apt-get update -q; sudo apt-get install -y -q nginx; }
 sudo install -m 644 nginx.conf /etc/nginx/sites-available/pet-tracking

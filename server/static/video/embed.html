@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- One muted live camera, shown inside the dashboard's pages. Served by go2rtc, next to its video-rtc.js.
+<!-- One muted live camera, shown inside the dashboard's pages. video-rtc.js is go2rtc 1.11.0's player, unchanged.
      ?src=<stream>   add &controls for the browser's own video controls (full screen) -->
 <html lang="en">
 <head>
@@ -27,7 +27,7 @@ customElements.define('live-cam', class extends VideoRTC {
 const cam = document.createElement('live-cam');
 cam.mode = 'mse';
 cam.media = 'video';
-cam.src = new URL('api/ws?src=' + encodeURIComponent(params.get('src')), location.href);
+cam.src = new URL('/video/api/ws?src=' + encodeURIComponent(params.get('src')), location.href);
 document.body.prepend(cam);
 let last = -1, still = 0;
 setInterval(() => {
