@@ -32,7 +32,7 @@ LISTENING = 2 * 60  # none heard for this long: the listener has probably stoppe
 LOW_BATTERY = 15
 SENSOR_TYPES = {"climate": "Temperature/Humidity", "outlets": "Outlets", "thermostats": "Thermostats"}
 STALE_OUTLET = 5 * 60  # they're asked once a minute
-COLORS = ("yellow", "orange", "red", "pink", "purple", "blue", "green", "white")
+COLORS = ("none", "yellow", "orange", "red", "pink", "purple", "blue", "green", "white")
 SEXES = ("", "Male", "Female")
 BRED = ("", "Captive bred", "Wild caught")
 BACKUP_LATE = 60 * 60 * 60  # 2.5 days, so one missed night doesn't warn
@@ -160,6 +160,25 @@ def sensor_tab() -> dict:
     """The type of sensor picked in the tabs, and all of them."""
     picked = request.args.get("type")
     return dict(tab=picked if picked in SENSOR_TYPES else next(iter(SENSOR_TYPES)), types=SENSOR_TYPES)
+
+
+def graph_window(now: int, tz) -> tuple[str | None, int, int]:
+    """The period picked above a graph (None for custom dates), and its start and end."""
+    period = request.args.get("period")
+    if period not in readings.PERIODS:
+        period = readings.DEFAULT
+    start, end = now - readings.PERIODS[period][1], now
+    if "from" in request.args or "to" in request.args:
+        try:
+            first, last = (int(datetime.fromisoformat(request.args.get(k, "")).replace(tzinfo=tz).timestamp()) for k in ("from", "to"))
+        except (ValueError, OverflowError):
+            first = last = 0
+        first, last = max(first, now - readings.KEEP), min(last, now)
+        if first < last:
+            period, start, end = None, first, last
+        else:
+            flash("Pick a start that's before the end, within the last two years.")
+    return period, start, end
 
 
 def with_sparks(sensors: list[dict], now: int) -> list[dict]:
@@ -744,20 +763,7 @@ def create_app(database: str) -> Flask:
     def sensor_page(sensor_id):
         now, (_, tz) = int(time.time()), rules()
         sensor = next((s for s in environment(now) if s["id"] == sensor_id), None) or abort(404)
-        period = request.args.get("period")
-        if period not in readings.PERIODS:
-            period = readings.DEFAULT
-        start, end = now - readings.PERIODS[period][1], now
-        if "from" in request.args or "to" in request.args:
-            try:
-                first, last = (int(datetime.fromisoformat(request.args.get(k, "")).replace(tzinfo=tz).timestamp()) for k in ("from", "to"))
-            except (ValueError, OverflowError):
-                first = last = 0
-            first, last = max(first, now - readings.KEEP), min(last, now)
-            if first < last:
-                period, start, end = None, first, last
-            else:
-                flash("Pick a start that's before the end, within the last two years.")
+        period, start, end = graph_window(now, tz)
         return render_template("sensor.html", s=sensor, period=period, periods=readings.PERIODS,
                                window=[feeding.local(t, tz).strftime("%Y-%m-%dT%H:%M") for t in (start, end)],
                                fmt=lambda t: feeding.format_time(t, tz),
@@ -799,6 +805,16 @@ def create_app(database: str) -> Flask:
         if start and find_animal(start):
             return redirect(url_for("animal_page", animal_id=start))
         return redirect(url_for("find_sensor"))  # there may be more to add
+
+    @app.get("/outlets/<int:pair_id>")
+    def outlet_page(pair_id):
+        now, (_, tz) = int(time.time()), rules()
+        pair = next((p for p in outlet_pairs(now) if p["id"] == pair_id), None) or abort(404)
+        period, start, end = graph_window(now, tz)
+        return render_template("outlet.html", p=pair, period=period, periods=readings.PERIODS,
+                               window=[feeding.local(t, tz).strftime("%Y-%m-%dT%H:%M") for t in (start, end)],
+                               fmt=lambda t: feeding.format_time(t, tz),
+                               **readings.outlet_charts(get_history(), pair["address"], pair["outlets"], start, end, tz))
 
     @app.post("/outlets/<int:pair_id>")
     def edit_outlets(pair_id):

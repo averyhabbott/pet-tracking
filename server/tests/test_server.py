@@ -679,6 +679,39 @@ class Web(unittest.TestCase):
         self.c.post("/outlets/1", data=dict(remove=1))
         self.assertEqual(state("/environment?type=outlets"), [])
 
+    def test_outlet_history(self):
+        address = "5c:e7:53:93:99:d3"
+        self.add()
+        con = db.connect(os.path.join(self.dir.name, "t.db"))
+        db.hear_outlet(con, dict(address=address, name="ihoment_H5082_99D3", state=2, at=self.now))
+        con.commit()
+        con.close()
+        form = dict(name="Top shelf", left_label="Heat lamp", left_color="red", left_animal=1, right_label="", right_color="purple")
+        self.c.post(f"/outlets/add/{address}", data=form)
+        self.assertEqual(self.c.get("/outlets/1").text.count("No history"), 2)
+        now = self.now // 60 * 60
+        con = readings.connect(os.path.join(self.dir.name, "t.db"))
+        for ago in [*range(180, 120, -1), *range(100, 0, -1)]:  # on for an hour, silent for 20 minutes, off, then on for 30
+            readings.save_outlet(con, address, "left", 1, now - ago * 60, ago > 120 or ago <= 30)
+        readings.save_outlet(con, address, "left", 1, now - readings.KEEP - 7200, True)
+        readings.prune(con, self.now)
+        con.commit()
+        found = readings.stretches(con, (address, "left", 1), 0, now)
+        self.assertEqual([((now - s["start"]) // 60, (now - s["end"]) // 60, s["text"]) for s in found],
+                         [(180, 120, "On"), (100, 30, "Off"), (30, 0, "On")])
+        con.close()
+        page = self.c.get("/outlets/1").text
+        self.assertIn("on 1 h 30 min", page)
+        self.assertEqual(page.count("No history"), 1)
+        self.assertEqual(re.search(r'class="trace" d="([^"]*)"', page)[1].count("M"), 2)  # silence isn't bridged
+        self.assertIn("h a day", self.c.get("/outlets/1?period=year").text)
+        for page in ("/animals/1", "/environment?type=outlets"):
+            self.assertIn('href="/outlets/1"', self.c.get(page).text)
+            self.assertNotIn('class="trace"', self.c.get(page).text)
+        self.c.post("/outlets/1", data=dict(form, left_animal=""))  # the history stays with the animal
+        self.assertEqual(self.c.get("/outlets/1").text.count("No history"), 2)
+        self.assertEqual(self.c.get("/outlets/9").status_code, 404)
+
 
 class Broadcasts(unittest.TestCase):
     """Real broadcasts heard from the Pi, except where noted."""

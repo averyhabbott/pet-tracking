@@ -1,5 +1,5 @@
 {% for p in pairs %}
-<section class="env"><h3>{{ p.name }}</h3>
+<section class="env"><header><h3>{{ p.name }}</h3><a class="button" href="{{ url_for('outlet_page', pair_id=p.id) }}">History</a></header>
 <ul class="sockets">{% for side, o in p.outlets.items() %}
 <li class="{{ side }}">{{ ui.socket(o.on, o.color) }}<span>{{ o.name or 'Unused' }}</span>{% if o.animal and not animal %}<span class="soft">{{ o.animal }}</span>{% endif %}{{ ui.on_off(o.on) }}</li>{% endfor %}
 </ul>{% if p.stale %}<p class="soft unheard">Not heard since {{ fmt(p.read_at) }}</p>{% endif %}</section>

@@ -5,11 +5,7 @@
 <p>{% if s.temp_f is none %}No reading yet{% else %}<b>{{ '%.1f'|format(s.temp_f) }}°F &middot; {{ '%.0f'|format(s.humidity) }}%</b> {{ 'last heard ' ~ fmt(s.read_at) if s.stale else 'now' }}{% endif %}</p>
 <span class="links">{% if s.animal_id %}<a class="button" href="{{ url_for('animal_page', animal_id=s.animal_id) }}">{{ s.animal }}</a>{% endif %}
 <a class="button" href="{{ url_for('sensor_settings') }}#sensor-{{ s.id }}">{{ "Edit" if s.range or not s.animal_id else "Pick a range" }}</a></span></header>
-<p class="tabs">{% for key, p in periods.items() %}<a href="?period={{ key }}"{% if key == period %} aria-current="true"{% endif %}>{{ p[0] }}</a>{% endfor %}</p>
-<form class="window"{% if period %} data-refresh{% endif %}>
-<label>From <input type="datetime-local" name="from" required value="{{ window[0] }}"></label>
-<label>To <input type="datetime-local" name="to" required value="{{ window[1] }}"></label>
-<button>Show</button></form>
+{% include "_window.html" %}
 {% for c in charts %}
 <section class="panel climate {{ c.key }}">
 <h2>{{ c.name }} <span class="soft">{{ c.low }}&ndash;{{ c.high }}{{ c.unit }}</span></h2>

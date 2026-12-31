@@ -1,0 +1,5 @@
+<p class="tabs">{% for key, p in periods.items() %}<a href="?period={{ key }}"{% if key == period %} aria-current="true"{% endif %}>{{ p[0] }}</a>{% endfor %}</p>
+<form class="window"{% if period %} data-refresh{% endif %}>
+<label>From <input type="datetime-local" name="from" required value="{{ window[0] }}"></label>
+<label>To <input type="datetime-local" name="to" required value="{{ window[1] }}"></label>
+<button>Show</button></form>

@@ -97,7 +97,7 @@
 <select name="{{ side }}_animal"><option value="">Unassigned</option>
 {% for a in animals %}<option value="{{ a.id }}"{% if a.id == (o.animal_id if o else animal_id) %} selected{% endif %}>{{ a.name }}</option>{% endfor %}
 </select></label>
-{{ color_picker(side ~ '_color', colors, o.color if o else 'yellow' if side == 'left' else 'purple') }}</div>
+{{ color_picker(side ~ '_color', colors, o.color if o else 'none') }}</div>
 </fieldset>
 {% endfor %}
 {% endmacro %}

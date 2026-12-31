@@ -131,7 +131,7 @@ def reports(packet: bytes):
 def listen(database: str) -> None:
     sock = start()
     print("Listening for sensors and outlets.", flush=True)
-    names, latest, unsaved = {}, {}, []
+    names, latest, unsaved, answered = {}, {}, [], []
     outlets, answers, asking = {}, {}, None  # asking: when to stop waiting for answers
     last_asked = time.monotonic() - ASK_EVERY + 10  # time to hear their names first
     last_any = last_live = time.monotonic()
@@ -161,6 +161,7 @@ def listen(database: str) -> None:
             if asking and (now >= asking or len(answers) == len(outlets)):
                 scan(sock, PASSIVE, ANYONE)
                 save_outlets(database, list(answers.values()))
+                answered += answers.values()
                 asking = None
             elif not asking and outlets and now - last_asked >= ASK_EVERY:
                 answers, last_asked, asking = {}, now, now + ASK_FOR
@@ -171,8 +172,8 @@ def listen(database: str) -> None:
                 latest, last_live = {}, now
             if new_minute:
                 minute = int(time.time()) // 60
-                save_history(database, unsaved, prune=pruned != minute // 1440)
-                unsaved, pruned = [], minute // 1440
+                save_history(database, unsaved, answered, prune=pruned != minute // 1440)
+                unsaved, answered, pruned = [], [], minute // 1440
     finally:
         try:
             stop(sock)
@@ -201,16 +202,20 @@ def save_outlets(database: str, answers: list[dict]) -> None:
         con.commit()
 
 
-def save_history(database: str, readings: list[dict], prune: bool) -> None:
-    """Add the last minute's readings from sensors that belong to someone, all in one write."""
+def save_history(database: str, readings: list[dict], answers: list[dict], prune: bool) -> None:
+    """Add the last minute's readings and answers from sensors and outlets that were added, all in one write."""
     with closing(db.connect(database)) as con:
         animals = dict(con.execute("SELECT address, animal_id FROM sensors WHERE address IS NOT NULL").fetchall())
+        outlets = con.execute("SELECT p.address, s.side, s.animal_id FROM sockets s JOIN outlet_pairs p ON p.id = s.pair_id").fetchall()
     readings = [r for r in readings if r["address"] in animals]
-    if not readings and not prune:
+    answers = [(r, side, animal_id) for r in answers for address, side, animal_id in outlets if address == r["address"]]
+    if not readings and not answers and not prune:
         return
     with closing(history.connect(database)) as past:
         for r in readings:
             history.save(past, r["address"], animals[r["address"]], r["at"], r["temp_f"], r["humidity"])
+        for r, side, animal_id in answers:
+            history.save_outlet(past, r["address"], side, animal_id, r["at"], bool(r["state"] & db.SIDES[side]))
         if prune:
             history.prune(past, int(time.time()))
         past.commit()

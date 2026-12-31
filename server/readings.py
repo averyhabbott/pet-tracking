@@ -1,8 +1,9 @@
-"""Sensor history for the graphs.
+"""Sensor and outlet history for the graphs.
 
 It has its own database file, readings.db, next to the main one, so the nightly backup leaves it out.
 Each row covers one minute: the average, lowest and highest of what was heard. The same readings are also
-kept by the hour, which keeps long graphs quick. Both are deleted after two years.
+kept by the hour, which keeps long graphs quick. Both are deleted after two years. Outlets work the same way,
+with how many of the answers said on.
 """
 import sqlite3
 from datetime import datetime, timedelta
@@ -24,6 +25,19 @@ COLUMNS = """(
 ) WITHOUT ROWID;
 """
 TABLES = {"readings": SLOT, "hourly": HOUR}
+OUTLET_COLUMNS = """(
+    address TEXT NOT NULL,
+    side TEXT NOT NULL,
+    animal_id INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    heard INTEGER NOT NULL,
+    lit INTEGER NOT NULL,
+    PRIMARY KEY (address, side, animal_id, at)
+) WITHOUT ROWID;
+"""
+OUTLET_TABLES = {"outlet_minutes": SLOT, "outlet_hours": HOUR}
+OUTLET_QUIET = 5 * 60  # no answer for longer than this leaves a gap
+BY_DAY = 62 * DAY  # longer outlet graphs show hours on per day, because single switches would be too thin to see
 MERGED = ("SUM(temp * heard) / SUM(heard) AS temp, MIN(temp_low) AS temp_low, MAX(temp_high) AS temp_high, "
           "SUM(humidity * heard) / SUM(heard) AS humidity, MIN(humidity_low) AS humidity_low, MAX(humidity_high) AS humidity_high")
 PERIODS = {"60m": ("60 min", HOUR), "4h": ("4 hours", 4 * HOUR), "12h": ("12 hours", 12 * HOUR), "24h": ("24 hours", DAY),
@@ -40,7 +54,8 @@ def connect(database: str) -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode = WAL")
     con.execute("PRAGMA synchronous = NORMAL")
-    con.executescript("".join(f"CREATE TABLE IF NOT EXISTS {name} {COLUMNS}" for name in TABLES))
+    con.executescript("".join(f"CREATE TABLE IF NOT EXISTS {name} {COLUMNS}" for name in TABLES) +
+                      "".join(f"CREATE TABLE IF NOT EXISTS {name} {OUTLET_COLUMNS}" for name in OUTLET_TABLES))
     return con
 
 
@@ -55,11 +70,21 @@ def save(con, address: str, animal_id: int | None, at: int, temp: float, humidit
             (address, animal_id or 0, at // slot * slot, temp, humidity))
 
 
+def save_outlet(con, address: str, side: str, animal_id: int | None, at: int, on: bool) -> None:
+    """Add one answer for one outlet of a pair, kept with its animal like a sensor's readings."""
+    for name, slot in OUTLET_TABLES.items():
+        con.execute(f"INSERT INTO {name} VALUES (?, ?, ?, ?, 1, ?) ON CONFLICT DO UPDATE SET "
+                    "heard = heard + 1, lit = lit + excluded.lit", (address, side, animal_id or 0, at // slot * slot, int(on)))
+
+
 def prune(con, now: int) -> None:
     """Delete what's older than two years."""
     for address, animal_id in con.execute("SELECT DISTINCT address, animal_id FROM hourly").fetchall():
         for name in TABLES:
             con.execute(f"DELETE FROM {name} WHERE address = ? AND animal_id = ? AND at < ?", (address, animal_id, now - KEEP))
+    for key in con.execute("SELECT DISTINCT address, side, animal_id FROM outlet_hours").fetchall():
+        for name in OUTLET_TABLES:
+            con.execute(f"DELETE FROM {name} WHERE address = ? AND side = ? AND animal_id = ? AND at < ?", (*key, now - KEEP))
 
 
 def load(con, sensor, start: int, end: int, step: int, offset: int = 0) -> list[dict]:
@@ -209,3 +234,76 @@ def table(rows: list[dict], length: int, step: int, tz) -> list[dict]:
     return [{"when": text, **{f"{key}_{end}": pick(r[f"{key}_{end}"] for r in some)
                               for key in ("temp", "humidity") for end, pick in (("low", min), ("high", max))}}
             for text, some in reversed(groups.items())]
+
+
+def stretches(con, key: tuple, start: int, end: int) -> list[dict]:
+    """When an outlet was on and off: one row for each time it stayed the same. key is address, side, animal."""
+    where = "FROM outlet_minutes WHERE address = ? AND side = ? AND animal_id = ? AND at >= ? AND at < ?"
+    values, found = (*key, start // SLOT * SLOT, end), []
+    for at, on, last in con.execute(
+            "SELECT at, lit, last FROM (SELECT at, lit, LAG(at) OVER (ORDER BY at) AS last, LAG(lit) OVER (ORDER BY at) AS was "
+            f"FROM (SELECT at, lit * 2 >= heard AS lit {where})) WHERE last IS NULL OR lit <> was OR at - last > ?",
+            (*values, OUTLET_QUIET)):
+        if found:
+            found[-1]["end"] = at if at - last <= OUTLET_QUIET else last + SLOT
+        found.append({"start": max(at, start), "up": 100 * on, "text": "On" if on else "Off"})
+    if found:
+        found[-1]["end"] = min(con.execute(f"SELECT MAX(at) {where}", values).fetchone()[0] + SLOT, end)
+    return found
+
+
+def days_on(con, key: tuple, start: int, end: int, offset: int) -> list[dict]:
+    """Hours on per local day. Each hour counts by its share of answers that said on."""
+    return [{"start": max(at, start), "end": min(at + DAY, end), "up": round(100 * hours / 24, 2), "hours": hours, "heard": heard,
+             "text": f"{hours:.1f} h on"} for at, hours, heard in con.execute(
+        "SELECT (at + ?1) / ?2 * ?2 - ?1 AS day, SUM(1.0 * lit / heard), COUNT(*) FROM outlet_hours "
+        "WHERE address = ?3 AND side = ?4 AND animal_id = ?5 AND at >= ?6 AND at < ?7 GROUP BY day ORDER BY day",
+        (offset, DAY, *key, start, end))]
+
+
+def duration(seconds: int) -> str:
+    hours, minutes = divmod(round(seconds / 60), 60)
+    return " ".join(t for t in (f"{hours} h" if hours else "", f"{minutes} min" if minutes or not hours else "") if t)
+
+
+def outlet_charts(con, address: str, outlets: dict, start: int, end: int, tz) -> dict:
+    """Everything the outlet page draws: a stepped graph for each outlet of the pair."""
+    length, by_day = end - start, end - start > BY_DAY
+    offset = int(feeding.local(end, tz).utcoffset().total_seconds())
+    left = lambda at: round(100 * (at - start) / length, 2)
+    result = []
+    for side, o in outlets.items():
+        key = (address, side, o["animal_id"] or 0)
+        blocks = days_on(con, key, start, end, offset) if by_day else stretches(con, key, start, end)
+        lines, last = [], None
+        for b in blocks:
+            if b["start"] != last:
+                lines.append([])
+            lines[-1] += [f"{left(b['start'])} {100 - b['up']}", f"{left(b['end'])} {100 - b['up']}"]
+            last = b["end"]
+            day = feeding.local(b["start"], tz)
+            if by_day:
+                b["when"] = f"{feeding.format_date(day)}, {day.year}" + (
+                    f" \u00b7 {b['heard']} h recorded" if b["heard"] < 23 else "")  # one day a year only has 23
+            else:
+                b["from"], b["to"] = feeding.format_time(b["start"], tz), feeding.format_time(b["end"], tz)
+                same = day.date() == feeding.local(b["end"], tz).date()
+                b["when"] = f"{b['from']} \u2013 {b['to'].split(', ')[1] if same else b['to']}"
+        if by_day:
+            points = [[left((b["start"] + b["end"]) / 2), b["up"], b["text"], b["when"]] for b in blocks]
+            heard, months = sum(b["heard"] for b in blocks), {}
+            for b in blocks:
+                months.setdefault(f"{feeding.local(b['start'], tz):%B %Y}", []).append(b)
+            daily = lambda some: f"{24 * sum(b['hours'] for b in some) / sum(b['heard'] for b in some):.1f} h a day"
+            total, table = heard and daily(blocks), [(month, daily(some)) for month, some in reversed(months.items())]
+        else:
+            points = [[left(at), b["up"], b["text"], b["when"]] for b in blocks for at in
+                      [b["start"], *range(b["start"] + length // MOST_POINTS, b["end"], max(1, length // MOST_POINTS)), b["end"]]]
+            on = [b for b in blocks if b["up"]]
+            total = duration(sum(b["end"] - b["start"] for b in on))
+            table = [(b["from"], b["to"], duration(b["end"] - b["start"])) for b in reversed(on)]
+        result.append(dict(o, side=side, points=points, total=total, table=table,
+                           line=" ".join("M" + " L".join(p) for p in lines),
+                           band=" ".join(f"M{p[0].split()[0]} 100 L" + " L".join(p) + f" L{p[-1].split()[0]} 100Z" for p in lines)))
+    return {"charts": result, "ticks": time_ticks(start, end, tz), "by_day": by_day,
+            "scale": [(100 * h / 24, f"{h} h") for h in range(0, 25, 6)] if by_day else [(0, "Off"), (100, "On")]}

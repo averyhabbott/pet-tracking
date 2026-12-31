@@ -4,7 +4,7 @@
 {% block body %}
 <header class="title"><h1>Add these outlets</h1><p><a href="{{ url_for('find_sensor', animal=animal_id) }}">Pick different ones</a></p></header>
 <form method="post" class="fields">
-<div>{{ ui.outlet_pair({'left': h.state // sides.left % 2 == 1, 'right': h.state // sides.right % 2 == 1}, {'left': 'yellow', 'right': 'purple'}) }}
+<div>{{ ui.outlet_pair({'left': h.state // sides.left % 2 == 1, 'right': h.state // sides.right % 2 == 1}, {'left': 'none', 'right': 'none'}) }}
 <span class="soft">MAC: {{ mac }}</span></div>
 <label>Name for the pair, such as Top shelf <input name="name" maxlength="40" required value="Outlets {{ mac[-5:] }}"></label>
 {{ ui.outlet_inputs(animals, colors, {}, animal_id) }}

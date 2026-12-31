@@ -147,25 +147,34 @@ thead th { color: var(--soft); }
 .steps + p { max-width: 620px; }
 .found b { font-size: 1.3rem; }
 .yellow { --o: #f2c94c; } .orange { --o: #f2994a; } .red { --o: #ef6a5a; } .pink { --o: #f08cc0; } .purple { --o: #b18cf5; } .blue { --o: #62a8f0; } .green { --o: #7fd08f; } .white { --o: #eef1ec; }
-.sockets { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 20px 0 4px; padding: 0; list-style: none; }
+.socket.none, .outlet.none { --o: #a3ada3; }
+.sockets { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 14px 0 0; padding: 0; list-style: none; }
 .sockets .right { grid-area: 1 / 2; }
 .sockets li { display: grid; justify-items: center; align-content: start; min-width: 0; text-align: center; overflow-wrap: anywhere; }
-.socket { display: block; width: 88px; height: 88px; margin-bottom: 14px; border: 2px solid #2c352c; border-radius: 24px; background: linear-gradient(#1c231c, #101510); box-shadow: inset 0 2px 5px #0009; }
+.socket { display: block; width: 88px; height: 88px; margin-bottom: 14px; border: 2px solid var(--o); border-radius: 24px; background: linear-gradient(#1c231c, #101510); box-shadow: inset 0 2px 5px #0009; }
 .socket svg { display: block; width: 100%; height: 100%; fill: none; stroke: #050705; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
 .socket .ground { fill: #050705; stroke-width: 1; }
 .socket.on { border-color: color-mix(in srgb, var(--o), #fff 45%); background: radial-gradient(circle, color-mix(in srgb, var(--o), #fff 60%), var(--o) 75%); box-shadow: 0 0 10px var(--o), 0 0 34px color-mix(in srgb, var(--o), transparent 35%); }
+.socket.none:not(.on, .unknown) { border-color: #2c352c; }
 .socket.unknown { border-style: dashed; border-color: var(--soft); background: none; box-shadow: none; }
 .socket.unknown svg { stroke: var(--line); }
 .on-off { color: var(--soft); font-weight: 400; }
 .on-off.on { color: var(--text); font-weight: 700; }
 .env h3 { margin: 0; font-size: 1.15rem; }
 .env .unheard { margin-top: 12px; text-align: center; }
+.env header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -6px -6px 0 0; }
+.env h3 { min-width: 0; overflow-wrap: anywhere; }
+.outlet { --c: var(--o); }
+.outlet h2 b { font-weight: 400; }
+.outlet .plot { height: 90px; }
+.outlet.by-day .plot { height: 160px; }
 .outlet-pair { display: inline-grid; grid-template-columns: 88px 88px; gap: 12px; margin-bottom: 8px; padding: 20px 16px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--bg); }
 .outlet-pair > div { display: grid; justify-items: center; gap: 4px; }
 .outlet-pair .socket { width: 64px; height: 64px; margin-bottom: 10px; border-radius: 18px; }
 .color-field { display: grid; gap: 4px; min-width: 0; color: var(--soft); }
 .colors { position: relative; }
 .colors i { flex: none; width: 20px; height: 20px; border-radius: 5px; background: var(--o); }
+.colors i.none { border: 1px solid var(--soft); background: linear-gradient(to top right, transparent 46%, var(--soft) 46% 54%, transparent 54%); }
 .colors summary, .colors label { display: flex; align-items: center; gap: 10px; color: var(--text); cursor: pointer; }
 .colors summary { min-height: 46px; margin: 0; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-size: 1rem; font-weight: 400; list-style: none; }
 .colors summary::-webkit-details-marker { display: none; }
@@ -246,6 +255,8 @@ progress { width: 100%; height: 10px; margin: 0 0 12px; accent-color: var(--acce
 .quick .status { font-size: 1.35rem; margin-right: 8px; }
 .now { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 18px; align-items: start; }
 .now .cam { max-width: 640px; }
+/* Outlets with no camera beside them: half the page, but never too narrow on a phone. */
+.now > div:only-child > section.env { width: calc(50% - 9px); min-width: min(100%, 380px); }
 
 .timeline { padding: 16px 20px; }
 .timeline .line { display: grid; grid-template-columns: 138px 1fr; align-items: center; }

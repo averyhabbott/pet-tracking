@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% block title %}{{ p.name }}{% endblock %}
+{% block body %}
+<header class="title"><h1>{{ p.name }}</h1>
+{% if p.stale %}<p>Not heard since {{ fmt(p.read_at) }}</p>{% endif %}
+<span class="links"><a class="button" href="{{ url_for('sensor_settings', type='outlets') }}#outlets-{{ p.id }}">Edit</a></span></header>
+{% include "_window.html" %}
+{% for c in charts %}
+<section class="panel climate outlet {{ c.color }}{{ ' by-day' if by_day }}">
+<h2>{{ c.side|capitalize }}: {{ c.name or 'Unused' }} <span class="soft">{% if c.animal %}{{ c.animal }} &middot; {% endif %}{% if c.points %}on {{ c.total }}{% if by_day %} on average{% endif %} &middot; {% endif %}now {{ ui.on_off(c.on)|lower }}</span></h2>
+{% if c.points %}
+<div class="plot" data-points="{{ c.points|tojson|forceescape }}">
+{% for up, text in scale %}<i style="bottom: {{ up }}%"><span>{{ text }}</span></i>{% endfor %}
+<svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="{{ c.name or 'Unused' }}, on {{ c.total }}. The numbers are in the table below."><path class="band" d="{{ c.band }}"/><path class="trace" d="{{ c.line }}"/></svg>
+<div class="reading" hidden><p><b></b><span></span></p></div>
+</div>
+<div class="dates" aria-hidden="true">{% for t in ticks %}<span style="left: {{ t.left }}%"{% if loop.index0 % 2 %} class="odd"{% endif %}>{{ t.text }}</span>{% endfor %}</div>
+{% else %}<p>No history for this time. A point is added every minute.</p>{% endif %}
+</section>
+{% endfor %}
+{% if charts|selectattr('points')|list %}
+<details><summary>Numbers</summary>
+{% for c in charts if c.points %}
+<h3>{{ c.side|capitalize }}: {{ c.name or 'Unused' }}</h3>
+{% if c.table %}<table><thead><tr>{% for h in (['Month', 'On'] if by_day else ['On from', 'To', 'For']) %}<th scope="col">{{ h }}</th>{% endfor %}</tr></thead>
+<tbody>{% for r in c.table %}<tr>{% for v in r %}<td>{{ v }}</td>{% endfor %}</tr>{% endfor %}</tbody></table>
+{% else %}<p>Off the whole time.</p>{% endif %}
+{% endfor %}
+</details>{% endif %}
+<script src="{{ url_for('static', filename='chart.js') }}"></script>
+{% endblock %}
