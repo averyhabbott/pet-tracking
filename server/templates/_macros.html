@@ -73,6 +73,35 @@
 <p class="soft manage" hidden><a href="#" data-to="{{ url_for('edit_animal', animal_id=0) }}#ranges">Set up ranges for this animal</a></p>
 {% endmacro %}
 
+{% macro type_tabs(types, tab) %}<p class="tabs types">{% for key, label in types.items() %}<a href="?type={{ key }}"{% if key == tab %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</p>{% endmacro %}
+
+{# One outlet, lit up in its color when on and dark when off. #}
+{% macro socket(on, color) %}<span class="socket {{ color }}{{ ' unknown' if on is none else ' on' if on }}" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M13.500 10v9M26.500 11v7.500"/><path class="ground" d="M16 30v-3a4 4 0 0 1 8 0v3z"/></svg></span>{% endmacro %}
+
+{% macro on_off(on) %}<b class="on-off{{ ' on' if on }}">{{ '??' if on is none else 'On' if on else 'Off' }}</b>{% endmacro %}
+
+{# state: side -> on, colors: side -> color #}
+{% macro outlet_pair(state, colors) %}<div class="outlet-pair">{% for side, on in state.items() %}<div>{{ socket(on, colors[side]) }}<span>{{ side|capitalize }} {{ on_off(on) }}</span></div>{% endfor %}</div>{% endmacro %}
+
+{# A dropdown that shows each color. A normal one can't. static/colors.js closes it after a pick. #}
+{% macro color_picker(name, colors, picked) %}<div class="color-field"><span>Color</span>
+<details class="colors"><summary><i class="{{ picked }}"></i><span>{{ picked|capitalize }}</span></summary>
+<div role="radiogroup" aria-label="Color">{% for c in colors %}<label><input type="radio" name="{{ name }}" value="{{ c }}"{% if c == picked %} checked{% endif %}><i class="{{ c }}"></i><span>{{ c|capitalize }}</span></label>{% endfor %}</div></details></div>{% endmacro %}
+
+{# outlets: side -> its saved row, or empty when adding #}
+{% macro outlet_inputs(animals, colors, outlets, animal_id=none) %}
+{% for side in ('left', 'right') %}{% set o = outlets.get(side) %}
+<fieldset class="side-of-pair"><legend>{{ side|capitalize }} outlet</legend>
+<label>What's plugged in <input name="{{ side }}_label" maxlength="40" placeholder="Leave empty if nothing" value="{{ o.name if o }}"></label>
+<div class="pair"><label>Animal
+<select name="{{ side }}_animal"><option value="">Unassigned</option>
+{% for a in animals %}<option value="{{ a.id }}"{% if a.id == (o.animal_id if o else animal_id) %} selected{% endif %}>{{ a.name }}</option>{% endfor %}
+</select></label>
+{{ color_picker(side ~ '_color', colors, o.color if o else 'yellow' if side == 'left' else 'purple') }}</div>
+</fieldset>
+{% endfor %}
+{% endmacro %}
+
 {% macro meal_inputs(v) %}
 <label>Food <input name="food" maxlength="80" placeholder="Rat Frozen" value="{{ v.food if v }}"></label>
 <div class="pair">

@@ -1,6 +1,6 @@
-<ul class="list outlets">
-{% for o in outlets %}
-<li><span>{{ o.name }}{% if o.animal and not animal %} <span class="soft">{{ o.animal }}</span>{% endif %}</span>
-<span class="switch{% if o.is_on %} on{% endif %}">{{ 'Unknown' if o.is_on is none else 'On' if o.is_on else 'Off' }}</span></li>
+{% for p in pairs %}
+<section class="env"><h3>{{ p.name }}</h3>
+<ul class="sockets">{% for side, o in p.outlets.items() %}
+<li class="{{ side }}">{{ ui.socket(o.on, o.color) }}<span>{{ o.name or 'Unused' }}</span>{% if o.animal and not animal %}<span class="soft">{{ o.animal }}</span>{% endif %}{{ ui.on_off(o.on) }}</li>{% endfor %}
+</ul>{% if p.stale %}<p class="soft unheard">Not heard since {{ fmt(p.read_at) }}</p>{% endif %}</section>
 {% endfor %}
-</ul>

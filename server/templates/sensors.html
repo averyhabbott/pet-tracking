@@ -3,6 +3,8 @@
 {% block title %}Sensors{% endblock %}
 {% block body %}
 <header class="title"><h1>Sensors</h1><span class="links"><a class="button" href="{{ url_for('find_sensor') }}">Add a sensor</a></span></header>
+{{ ui.type_tabs(types, tab) }}
+{% if tab == 'climate' and sensors %}
 <div class="sheets">
 {% for s in sensors %}
 <form method="post" action="{{ url_for('edit_sensor', sensor_id=s.id) }}" class="card fields sheet" id="sensor-{{ s.id }}">
@@ -13,7 +15,22 @@
 <div class="actions"><button class="primary">Save</button>
 <button name="remove" value="1" class="quiet" formnovalidate onclick="return confirm('Remove this sensor? You can add it again later.')">Remove</button></div>
 </form>
-{% else %}<p>No sensors added yet.</p>{% endfor %}
+{% endfor %}
 </div>
+{% elif tab == 'outlets' and pairs %}
+<div class="sheets">
+{% for p in pairs %}
+<form method="post" action="{{ url_for('edit_outlets', pair_id=p.id) }}" class="card fields sheet" id="outlets-{{ p.id }}">
+<div>{{ ui.outlet_pair({'left': p.outlets.left.on, 'right': p.outlets.right.on}, {'left': p.outlets.left.color, 'right': p.outlets.right.color}) }}
+<span class="soft">MAC: {{ p.mac }}<br>Last heard {{ fmt(p.read_at) }}</span></div>
+<label>Name for the pair <input name="name" maxlength="40" required value="{{ p.name }}"></label>
+{{ ui.outlet_inputs(animals, colors, p.outlets) }}
+<div class="actions"><button class="primary">Save</button>
+<button name="remove" value="1" class="quiet" formnovalidate onclick="return confirm('Remove these outlets? You can add them again later.')">Remove</button></div>
+</form>
+{% endfor %}
+</div>
+{% else %}<p>None added yet.</p>{% endif %}
 <script src="{{ url_for('static', filename='ranges.js') }}"></script>
+<script src="{{ url_for('static', filename='colors.js') }}"></script>
 {% endblock %}

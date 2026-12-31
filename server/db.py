@@ -111,11 +111,28 @@ CREATE TABLE IF NOT EXISTS heard (
     rssi INTEGER NOT NULL,
     read_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS outlets (
+CREATE TABLE IF NOT EXISTS outlet_pairs (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
+    address TEXT NOT NULL UNIQUE,
+    state INTEGER NOT NULL, -- see SIDES
+    read_at INTEGER NOT NULL
+);
+-- One outlet of a pair. Each has its own animal.
+CREATE TABLE IF NOT EXISTS sockets (
+    id INTEGER PRIMARY KEY,
+    pair_id INTEGER NOT NULL REFERENCES outlet_pairs(id) ON DELETE CASCADE,
+    side TEXT NOT NULL CHECK (side IN ('left', 'right')),
+    name TEXT NOT NULL, -- empty when nothing is plugged in
+    color TEXT NOT NULL,
     animal_id INTEGER REFERENCES animals(id),
-    is_on INTEGER
+    UNIQUE (pair_id, side)
+);
+CREATE TABLE IF NOT EXISTS heard_outlets (
+    address TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    state INTEGER NOT NULL,
+    read_at INTEGER NOT NULL
 );
 """
 # Added after the first release, so older databases get them at startup.
@@ -132,6 +149,7 @@ NEW_COLUMNS = {"events": {**MEAL, "notes": "TEXT NOT NULL DEFAULT ''"},
 # What a tag calls each care entry, and the kind and detail it is logged as.
 TAG_CARE = {"clean": ("clean", "Full clean"), "handled": ("handled", ""), "in_shed": ("shed", "In shed"),
             "shed": ("shed", "Shed complete")}
+SIDES = {"left": 2, "right": 1}  # the part of an outlet pair's state that says each one is on
 DEFAULTS = {"timezone": "America/Chicago", "flip_time": "05:00", "check_in_minutes": "15"}
 
 
@@ -177,6 +195,13 @@ def hear(con, r: dict) -> None:
                 "battery = excluded.battery, rssi = excluded.rssi, read_at = excluded.read_at", r)
     con.execute("UPDATE sensors SET temp_f = :temp_f, humidity = :humidity, battery = :battery, read_at = :at "
                 "WHERE address = :address", r)
+
+
+def hear_outlet(con, r: dict) -> None:
+    """Save what an outlet pair answered: in the list of those nearby, and as its state if it was added."""
+    con.execute("INSERT INTO heard_outlets VALUES (:address, :name, :state, :at) ON CONFLICT (address) DO UPDATE SET "
+                "name = excluded.name, state = excluded.state, read_at = excluded.read_at", r)
+    con.execute("UPDATE outlet_pairs SET state = :state, read_at = :at WHERE address = :address", r)
 
 
 def last_event(con, animal_id: int, kind: str) -> int | None:

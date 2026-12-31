@@ -3,7 +3,7 @@
 #   bash server/install.sh
 # nginx serves the dashboard and the cameras on port 80 (nginx.conf).
 # go2rtc relays the cameras' video, and restarts by itself when a camera is added on the web page (video.py).
-# It also installs the Bluetooth listener for temperature sensors and turns Bluetooth on.
+# It also installs the Bluetooth listener for temperature sensors and outlets and turns Bluetooth on.
 # It also sets up PlatformIO, which builds the tag firmware and flashes tags plugged in by USB. The first
 # time, that downloads the compiler and takes a while.
 # The database lives in /var/lib/pet-tracking and is kept across updates.
@@ -33,10 +33,10 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 UNIT
-# Receive only: sensors.py never transmits. The + line turns Bluetooth on, which needs root.
+# Read-only: sensors.py never connects to a device or sends it a command. The + line turns Bluetooth on, which needs root.
 sudo tee /etc/systemd/system/pet-tracking-sensors.service >/dev/null <<UNIT
 [Unit]
-Description=Pet sensor listener (Bluetooth, receive only)
+Description=Pet sensor listener (Bluetooth, read-only)
 After=bluetooth.service pet-tracking.service
 StartLimitIntervalSec=0
 

@@ -194,13 +194,17 @@ Goal: show live camera video, temperature and humidity, and switched outlets on 
 - Still to do: watch it on a phone, then away from home over Tailscale.
 
 **Temperature/humidity sensors and switched outlets:** all Govee.
-- **Read-only (Avery, 2026-12-27): never switch an outlet, by any route, including in tests. Live animals depend on them.** Bluetooth is for listening to broadcasts only: no connections, no commands. The dashboard shows state and has no switch.
+- **Read-only (Avery, 2026-12-27): never switch an outlet, by any route, including in tests. Live animals depend on them.** Bluetooth is for listening to broadcasts only: no connections, no commands. One exception (Avery, 2026-12-30): the Pi may send the outlets standard scan requests, which only ask for their broadcast data. The dashboard shows state and has no switch (confirmed by Avery, 2026-12-30). Why switching doesn't work today, and what it would take, is at the top of `server/sensors.py`.
 - A 40-second scan from the Pi's permanent spot (2026-12-27) heard ten H5075 sensors, three H5082 dual outlets and one H706C. Bluetooth has been on since the sensor listener was installed.
 - H5075 broadcasts temperature, humidity and battery without a connection: manufacturer ID 0xEC88, then a zero byte, a 3-byte number N, and a battery byte. Celsius is N / 10000, humidity is (N mod 1000) / 10. Readings matched the displays on Graham's and Jack's cameras.
-- **Adding a sensor (built 2026-12-27):** "Add a sensor" is on each animal's page, the Environment tab and Settings > Sensors. It lists the sensors the Pi hears with live readings; pick the one that matches the sensor's screen, name it and choose the animal. An animal can have several.
-  - `server/sensors.py` is the listener, a separate service (`pet-tracking-sensors`, set up by `server/install.sh`, which also turns Bluetooth on). It scans passively, so the radio never transmits; checked with `btmon` on the Pi. `server/govee.py` reads the broadcasts. All ten sensors come through this way.
+- **Adding a sensor (built 2026-12-27):** "Add a sensor" is on each animal's page and Settings > Sensors. It lists the sensors the Pi hears with live readings; pick the one that matches the sensor's screen, name it and choose the animal. An animal can have several.
+  - `server/sensors.py` is the listener, a separate service (`pet-tracking-sensors`, set up by `server/install.sh`, which also turns Bluetooth on). It scans passively, without transmitting, except when it asks the outlets for their state. `server/govee.py` reads the broadcasts. All ten sensors come through this way.
 - Each sensor matched to its animal on the web page: done (2026-12-27), all ten. Only one is assigned to a named range so far.
-- Still to do: find out whether the H5082 broadcast includes on/off state: heard passively it sends only its name, and the extra data came from an active scan's reply.
+- **H5082 on/off (confirmed 2026-12-30):** it sends only its name unless a scan request asks for more. The reply is manufacturer ID 0x8843, then `ec 00 02 01` and a state byte: 2 = left on, 1 = right on, 3 = both, 0 = both off. All three went from 3 to 0 at 7:30 PM, when their timers switched off, and turning on only Zuul's right outlet gave 1. The layout comes from the open-source `virtuald/govee-ble-plugs`.
+- **Outlets on the dashboard (built 2026-12-30):** they're under Sensors, which has a tab per type: Temperature/Humidity, Outlets and Thermostats (empty until the Inkbirds are added), as does the Environment page (Avery, 2026-12-30); each type has its own table and form. "Add a sensor" lists everything the Pi hears. An H5082 is a pair with a name; **each outlet in it has its own label, color and animal** (Avery, 2026-12-30), or no label if nothing is plugged in. Tables: `outlet_pairs` and `sockets`.
+  - Once a minute the listener asks the outlets for their state, for up to 5 seconds. The radio's accept list limits that to the outlets, so the battery sensors aren't asked. A pair not heard for 5 minutes shows ??.
+  - The Govee app shows each pair's WiFi address, which is one below the Bluetooth address the Pi hears (true for all three). Every page shows the app's version.
+  - Zuul's pair was added as the test. Avery is adding the other two.
 
 ## Dashboard design (decided 2026-12-27)
 Modeled on SnekLog's collection page, always dark. On the Pi since 2026-12-27. All of its data is real since the SnekLog import that day.
@@ -218,12 +222,11 @@ Modeled on SnekLog's collection page, always dark. On the Pi since 2026-12-27. A
 - **Usual meal:** each animal has one, and Feed on a tag or the web page logs it.
 - **Left out of SnekLog's features:** clutches, reports and cage cards, shopping list, medications (Avery, 2026-12-27: leave alone for now; a Health reminder covers simple cases).
 - **Webcams:** every camera live and muted; tap one for high quality. The dashboard has its own player (`server/static/video/embed.html`), shown in a frame. A browser set to block all autoplay, muted video included, shows "No video from this camera"; allow autoplay for the site (found in Firefox, 2026-12-27).
-- **Environment:** each animal has named temperature and humidity ranges (Bask, Enclosure, Hide and so on), kept in its settings. A sensor is assigned to an animal, then to one of that animal's ranges, and is checked against it. No range means no warnings (Avery, 2026-12-27). Outlets only show their state until we know what the Govee models allow.
+- **Environment:** each animal has named temperature and humidity ranges (Bask, Enclosure, Hide and so on), kept in its settings. A sensor is assigned to an animal, then to one of that animal's ranges, and is checked against it. No range means no warnings (Avery, 2026-12-27). Outlets are drawn as pairs, left on the left and right on the right, dark when off and glowing in their color when on. An animal's page shows only its own outlets, in the same position (Avery, 2026-12-30).
 - **Sensor graphs:** each added sensor's page opens on the last 4 hours, with buttons for 60 minutes, 4, 12 and 24 hours, week, month and year, plus any start and end date and time. `server/readings.py` keeps one row per sensor per minute for 24 months, then deletes it (Avery, 2026-12-27); ten sensors need 1-2 GB of the 32 GB card. Rows are stored with the animal the sensor was on at the time. An hourly copy keeps long graphs quick. It's in its own file, `/var/lib/pet-tracking/readings.db`, and **isn't backed up on purpose** (Avery, 2026-12-27).
   - Sensor cards (animal page and Environment) are one link to the sensor's page. Their graph shows the last 4 hours of temperature (scale on the left) and humidity (scale on the right). Every graph's scale runs from the lowest to the highest of the readings and the range's limits (Avery, 2026-12-27).
   - The listener saves once a minute, to spare the memory card. While the "Add a sensor" page is open it saves the latest readings every 5 seconds, so they can be matched to a sensor's screen.
 - **Photos:** each animal has a gallery with as many photos as you like. One is the highlight, shown on Home and everywhere else (`animals.photo`; the rest are in the `photos` table). Files are in `/var/lib/pet-tracking/photos`, included in the nightly backup.
-- Still to do: outlet status. Govee sensors and the SnekLog import are done (2026-12-27).
 - **SnekLog's data is the correct data.** The eight animals' profiles, usual meals, reminders, target ranges and main photos were imported on 2026-12-27. So was the history, which replaced all the example entries.
 
 ## Open items
@@ -240,9 +243,16 @@ Modeled on SnekLog's collection page, always dark. On the Pi since 2026-12-27. A
 - [Done 2026-12-27, on the 4.2"] Migrate "Refused" button to up/down menu on tags, replace with "Maintenance" button to log enclosure maintenance.  With the "Refused" tucked away, there's no reason to differentiate tag types - all animals will now get fed & refused (all animals get maintenance as well).
 - [Done 2026-12-27] Help get this transformed into an easy one-click 'mobile app' type approach on IOS. The app is named Critterdex and has its own icon (`server/static/icon.svg`; the PNGs are made from it). Adding it to the home screen opens it full screen. Use the Tailscale address, which works on and off the home WiFi.
 - Embed camera controls (all cameras are PTZ)
-- Onboard outlets.  Start with read-only (reading status from outlets).  Not sure if there's any reason to expand this to control, but maybe.
+- [Done 2026-12-30, read-only] Onboard outlets.  Start with read-only (reading status from outlets).  Not sure if there's any reason to expand this to control, but maybe.
 - Onboard thermostats (different brand, need to identify if this is possible)
 - Alerting/notification (push, text, e-mail, ???)
+
+## Scratchpad ideas
+- Rank 1: Authentication: read-only (visitors), read-and-log (pet sitters), read-write (admins)
+- Rank 2: hostname-then-ip: Have tags attempt to connect via hostname first then by IP (maybe just query first and on a failed query attempt to connect by ip).  This helps alleviate static ip requirements, assuming DNS works.  Server/collector needs to respond with hostname:ip in payload during communications and tags need to evaluate/update local code with any changes.
+- Rank 3: HTTPS instead of HTTP
+- Rank 4: Add temp/humidity sensors to tags? Would only log data on tag update interval (current: 15min), but might be helpful for tracking wet tank temps which don't drift a lot.
+- Rank 5: Cloud-native: Run UI in the cloud, require on-prem 'collector' (pi) node, associate sensors/cameras/tags/??? with specific collectors
 
 ## Notes for Claude
 - Temporary things to deal with later go in DEBT.md, not here.

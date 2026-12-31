@@ -16,6 +16,7 @@ import care
 import db
 import feeding
 import flash as flasher
+import govee
 import readings
 import reminders
 import video
@@ -29,6 +30,9 @@ STALE_READING = 30 * 60
 NEARBY = 10 * 60  # sensors heard this recently can be added
 LISTENING = 2 * 60  # none heard for this long: the listener has probably stopped
 LOW_BATTERY = 15
+SENSOR_TYPES = {"climate": "Temperature/Humidity", "outlets": "Outlets", "thermostats": "Thermostats"}
+STALE_OUTLET = 5 * 60  # they're asked once a minute
+COLORS = ("yellow", "orange", "red", "pink", "purple", "blue", "green", "white")
 SEXES = ("", "Male", "Female")
 BRED = ("", "Captive bred", "Wild caught")
 BACKUP_LATE = 60 * 60 * 60  # 2.5 days, so one missed night doesn't warn
@@ -116,7 +120,7 @@ def cameras(animal_id=None):
 
 
 def environment(now: int, animal_id=None):
-    """Latest sensor readings, checked against the named range each sensor is assigned to, and the outlets."""
+    """Latest sensor readings, checked against the named range each sensor is assigned to."""
     con = get_db()
     pick = "WHERE ? IS NULL OR x.animal_id = ? ORDER BY COALESCE(a.name, x.name) COLLATE NOCASE, x.name COLLATE NOCASE, x.id"
     sensors = []
@@ -133,9 +137,29 @@ def environment(now: int, animal_id=None):
             s[f"{key}_problem"] = None if v is None or s["stale"] else (
                 low if lo is not None and v < lo else high if hi is not None and v > hi else None)
         sensors.append(s)
-    outlets = con.execute("SELECT x.*, a.name AS animal FROM outlets x LEFT JOIN animals a ON a.id = x.animal_id "
-                          + pick, (animal_id, animal_id)).fetchall()
-    return sensors, outlets
+    return sensors
+
+
+def outlet_pairs(now: int, animal_id=None) -> list[dict]:
+    """Outlet pairs and what's on. For one animal, only its own outlets and the pairs they're in."""
+    con, pairs = get_db(), []
+    for p in con.execute("SELECT * FROM outlet_pairs ORDER BY name COLLATE NOCASE, id").fetchall():
+        stale = now - p["read_at"] > STALE_OUTLET
+        rows = con.execute("SELECT s.*, a.name AS animal FROM sockets s LEFT JOIN animals a ON a.id = s.animal_id "
+                           "WHERE pair_id = ?", (p["id"],))
+        found = {r["side"]: dict(r, on=None if stale else bool(p["state"] & db.SIDES[r["side"]]), read_at=p["read_at"]) for r in rows}
+        if animal_id:
+            found = {side: o for side, o in found.items() if o["animal_id"] == animal_id}
+            if not found:
+                continue
+        pairs.append(dict(p, stale=stale, mac=govee.app_mac(p["address"]), outlets={side: found[side] for side in db.SIDES if side in found}))
+    return pairs
+
+
+def sensor_tab() -> dict:
+    """The type of sensor picked in the tabs, and all of them."""
+    picked = request.args.get("type")
+    return dict(tab=picked if picked in SENSOR_TYPES else next(iter(SENSOR_TYPES)), types=SENSOR_TYPES)
 
 
 def with_sparks(sensors: list[dict], now: int) -> list[dict]:
@@ -306,6 +330,23 @@ def sensor_form() -> dict:
                                                      (range_id, animal_id)).fetchone():
         abort(400, "That range belongs to a different animal. Pick one of this animal's ranges.")
     return dict(name=name, animal_id=animal_id, range_id=range_id)
+
+
+def outlet_form() -> tuple[str, list[tuple]]:
+    """The pair's name, then the label, color, animal and side of each outlet."""
+    name = text_field("name", 40)
+    if not name:
+        abort(400, "Enter a name.")
+    outlets, active = [], [a["id"] for a in active_animals()]
+    for side in db.SIDES:
+        label, color = text_field(f"{side}_label", 40), request.form.get(f"{side}_color")
+        animal_id = request.form.get(f"{side}_animal", type=int)
+        if color not in COLORS:
+            abort(400, "Choose a color from the list.")
+        if animal_id is not None and animal_id not in active:
+            abort(400, "Choose an active animal.")
+        outlets.append((label, color, animal_id if label else None, side))  # an unused outlet belongs to nobody
+    return name, outlets
 
 
 def range_list():
@@ -651,15 +692,16 @@ def create_app(database: str) -> Flask:
     def environment_page():
         _, tz = rules()
         now = int(time.time())
-        sensors, outlets = environment(now)
-        return render_template("environment.html", sensors=with_sparks(sensors, now), outlets=outlets,
+        return render_template("environment.html", sensors=with_sparks(environment(now), now), pairs=outlet_pairs(now), **sensor_tab(),
                                fmt=lambda t: feeding.format_time(t, tz))
 
-    # --- Sensors: sensors.py hears them, these pages say whose they are ---
+    # --- Sensors and outlets: sensors.py hears them, these pages say whose they are ---
     @app.get("/sensors")
     def sensor_settings():
         _, tz = rules()
-        return render_template("sensors.html", sensors=environment(int(time.time()))[0], animals=active_animals(), ranges=range_list(),
+        now = int(time.time())
+        return render_template("sensors.html", sensors=environment(now), pairs=outlet_pairs(now), animals=active_animals(),
+                               ranges=range_list(), colors=COLORS, **sensor_tab(),
                                fmt=lambda t: feeding.format_time(t, tz))
 
     @app.get("/sensors/add")
@@ -668,9 +710,12 @@ def create_app(database: str) -> Flask:
         now, animal_id = int(time.time()), request.args.get("animal", type=int)
         heard = get_db().execute("SELECT h.*, s.id AS added FROM heard h LEFT JOIN sensors s ON s.address = h.address "
                                  "WHERE h.read_at >= ? ORDER BY h.name, h.address", (now - NEARBY,)).fetchall()
+        outlets = get_db().execute("SELECT h.*, p.id AS added FROM heard_outlets h LEFT JOIN outlet_pairs p "
+                                   "ON p.address = h.address WHERE h.read_at >= ? ORDER BY h.address", (now - NEARBY,)).fetchall()
         return render_template("sensor_find.html", found=[h for h in heard if not h["added"]],
-                               added=sum(bool(h["added"]) for h in heard), now=now,
-                               listening=any(now - h["read_at"] <= LISTENING for h in heard),
+                               outlets=[dict(h, mac=govee.app_mac(h["address"])) for h in outlets if not h["added"]],
+                               sides=db.SIDES, added=sum(bool(h["added"]) for h in heard + outlets), now=now,
+                               listening=any(now - h["read_at"] <= LISTENING for h in heard + outlets),
                                animal=find_animal(animal_id) if animal_id else None)
 
     @app.route("/sensors/add/<address>", methods=["GET", "POST"])
@@ -698,7 +743,7 @@ def create_app(database: str) -> Flask:
     @app.get("/sensors/<int:sensor_id>")
     def sensor_page(sensor_id):
         now, (_, tz) = int(time.time()), rules()
-        sensor = next((s for s in environment(now)[0] if s["id"] == sensor_id), None) or abort(404)
+        sensor = next((s for s in environment(now) if s["id"] == sensor_id), None) or abort(404)
         period = request.args.get("period")
         if period not in readings.PERIODS:
             period = readings.DEFAULT
@@ -732,6 +777,44 @@ def create_app(database: str) -> Flask:
         flash("Sensor removed." if request.form.get("remove") else "Saved.")
         return redirect(url_for("sensor_settings"))
 
+    @app.route("/outlets/add/<address>", methods=["GET", "POST"])
+    def add_outlets(address):
+        con = get_db()
+        heard = con.execute("SELECT * FROM heard_outlets WHERE address = ?", (address,)).fetchone() or abort(
+            404, "The Pi hasn't heard those outlets lately. Go back and pick them from the list.")
+        if con.execute("SELECT 1 FROM outlet_pairs WHERE address = ?", (address,)).fetchone():
+            flash("Those outlets are already added. You can change them here.")
+            return redirect(url_for("sensor_settings", type="outlets"))
+        start = request.args.get("animal", type=int)
+        if request.method == "GET":
+            return render_template("outlet_add.html", h=heard, sides=db.SIDES, mac=govee.app_mac(address),
+                                   animals=active_animals(), colors=COLORS, animal_id=start)
+        name, outlets = outlet_form()
+        pair_id = con.execute("INSERT INTO outlet_pairs (name, address, state, read_at) VALUES (?, ?, ?, ?)",
+                              (name, address, heard["state"], heard["read_at"])).lastrowid
+        con.executemany("INSERT INTO sockets (name, color, animal_id, side, pair_id) VALUES (?, ?, ?, ?, ?)",
+                        [(*o, pair_id) for o in outlets])
+        con.commit()
+        flash(f"{name} added.")
+        if start and find_animal(start):
+            return redirect(url_for("animal_page", animal_id=start))
+        return redirect(url_for("find_sensor"))  # there may be more to add
+
+    @app.post("/outlets/<int:pair_id>")
+    def edit_outlets(pair_id):
+        con = get_db()
+        if request.form.get("remove"):
+            con.execute("DELETE FROM outlet_pairs WHERE id = ?", (pair_id,))
+        else:
+            name, outlets = outlet_form()
+            if not con.execute("UPDATE outlet_pairs SET name = ? WHERE id = ?", (name, pair_id)).rowcount:
+                abort(404)
+            con.executemany("UPDATE sockets SET name = ?, color = ?, animal_id = ? WHERE side = ? AND pair_id = ?",
+                            [(*o, pair_id) for o in outlets])
+        con.commit()
+        flash("Outlets removed." if request.form.get("remove") else "Saved.")
+        return redirect(url_for("sensor_settings", type="outlets"))
+
     @app.get("/animals")
     def animals():
         rows = get_db().execute("SELECT * FROM animals ORDER BY retired_at IS NOT NULL, "
@@ -764,19 +847,19 @@ def create_app(database: str) -> Flask:
             day = date.fromisoformat(animal["born"])
             born, days = f"{day:%b} {day.day}, {day.year}", max(0, (today - day).days)
             age = f"{int(days / 365.25)} yr" if days >= 730 else f"{int(days / 30.44)} mo" if days >= 61 else f"{days} days"
-        sensors, outlets = environment(now, animal_id)
+        sensors = environment(now, animal_id)
         return render_template("animal.html", animal=animal, a=tile(animal, now), near=near, age=age, today=today,
                                usual=care.meal(*(animal[k] for k in db.MEAL)), months=months,
                                charts=care.charts(items, now, months, tz), days=care.by_day(items[:PET_HISTORY]), reminding=active_reminders(animal_id), shown=PET_HISTORY,
                                total=len(items), born=born, photos=photo_list(animal_id),
-                               cameras=cameras(animal_id), sensors=with_sparks(sensors, now), outlets=outlets,
+                               cameras=cameras(animal_id), sensors=with_sparks(sensors, now), pairs=outlet_pairs(now, animal_id),
                                fmt=lambda t: feeding.format_time(t, tz))
 
     @app.route("/animals/<int:animal_id>/edit", methods=["GET", "POST"])
     def edit_animal(animal_id):
         animal = find_animal(animal_id) or abort(404)
         if request.method == "GET":
-            return render_template("animal_edit.html", animal=animal, sensors=environment(int(time.time()), animal_id)[0],
+            return render_template("animal_edit.html", animal=animal, sensors=environment(int(time.time()), animal_id),
                                    ranges=[r for r in range_list() if r["animal_id"] == animal_id])
         con = get_db()
         values = animal_form()
@@ -877,7 +960,7 @@ def create_app(database: str) -> Flask:
         else:
             con.execute("UPDATE animals SET retired_at = ? WHERE id = ?", (int(time.time()), animal_id))
             con.execute("UPDATE sensors SET range_id = NULL WHERE animal_id = ?", (animal_id,))
-            for table in ("tags", "cameras", "sensors", "outlets"):
+            for table in ("tags", "cameras", "sensors", "sockets"):
                 con.execute(f"UPDATE {table} SET animal_id = NULL WHERE animal_id = ?", (animal_id,))
         con.commit()
         return redirect(url_for("animals"))

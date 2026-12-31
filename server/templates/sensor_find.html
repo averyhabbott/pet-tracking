@@ -1,9 +1,11 @@
 {% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
 {% block title %}Add a sensor{% endblock %}
 {% block head %}<meta http-equiv="refresh" content="10">{% endblock %}
 {% block body %}
 <header class="title"><h1>Add a sensor{% if animal %} to {{ animal.name }}{% endif %}</h1></header>
 {% if found %}
+<h2>Temperature/Humidity</h2>
 <p>Pick the one whose numbers match the sensor's screen. If two are close, breathe on the sensor and watch for the humidity to jump. This page updates every 10 seconds.</p>
 <ul class="list found">
 {% for h in found %}
@@ -12,7 +14,18 @@
 <a class="button" href="{{ url_for('add_sensor', address=h.address, animal=animal.id if animal else none) }}" aria-label="Add {{ h.name or h.address }}">Add</a></li>
 {% endfor %}
 </ul>
-{% elif listening %}<p>Every sensor the Pi can hear is already added. A new one shows up here within a minute of getting its battery.</p>
+{% endif %}
+{% if outlets %}
+<h2>Outlets</h2>
+<p>To tell them apart, match the MAC address to the one in the Govee app.</p>
+<ul class="list found">
+{% for h in outlets %}
+<li><span><b>MAC: {{ h.mac }}</b><br><span class="soft">{% for side, bit in sides.items() %}{{ side|capitalize if loop.first else side }} {{ 'on' if h.state // bit % 2 else 'off' }}{{ ', ' if not loop.last }}{% endfor %} &middot; {% if now - h.read_at < 90 %}just now{% else %}{{ (now - h.read_at) // 60 }} min ago{% endif %}</span></span>
+<a class="button" href="{{ url_for('add_outlets', address=h.address, animal=animal.id if animal else none) }}" aria-label="Add outlets {{ h.mac }}">Add</a></li>
+{% endfor %}
+</ul>
+{% endif %}
+{% if listening and not found and not outlets %}<p>Everything the Pi can hear is already added. A new sensor or outlet shows up here within two minutes of getting power.</p>
 {% endif %}
 {% if not listening %}<p class="notice warn">The Pi isn't hearing any sensors right now. If it just started, give it a minute.</p>{% endif %}
 {% if added %}<p class="soft">{{ added }} nearby already added. <a href="{{ url_for('sensor_settings') }}">Change those</a></p>{% endif %}

@@ -478,7 +478,7 @@ class Web(unittest.TestCase):
 
     def test_old_readings_give_no_warning(self):
         self.add()
-        self.assertIn("No temperature sensors", self.c.get("/environment").text)
+        self.assertIn("None added yet", self.c.get("/environment").text)
         self.c.post("/animals/1/ranges", data=dict(name="Bask", temp_min=78, temp_max=90, humidity_min=60, humidity_max=90))
         self.hear(temp_f=95, humidity=75)
         self.c.post("/sensors/add/aa:bb:cc:00:1a:51", data=dict(name="Warm", animal_id=1, range_id=1))
@@ -652,6 +652,34 @@ class Web(unittest.TestCase):
         self.assertEqual(self.c.get("/sensors/add/00:00:00:00:00:00").status_code, 404)
 
 
+    def test_outlets_belong_to_animals_one_by_one(self):
+        address = "5c:e7:53:93:99:d3"
+        def hear(state):
+            con = db.connect(os.path.join(self.dir.name, "t.db"))
+            db.hear_outlet(con, dict(address=address, name="ihoment_H5082_99D3", state=state, at=self.now))
+            con.commit()
+            con.close()
+        self.add()
+        self.c.post("/animals", data=dict(name="Biscuit", interval_days=7))
+        hear(1)
+        self.assertIn("5C:E7:53:93:99:D2", self.c.get("/sensors/add").text)  # the Govee app's version of the address
+        form = dict(name="Top shelf", left_label="Heat lamp", left_color="red", left_animal=1,
+                    right_label="UVB", right_color="purple", right_animal=2)
+        self.c.post(f"/outlets/add/{address}", data=form)
+        self.assertNotIn("5C:E7:53:93:99:D2", self.c.get("/sensors/add").text)
+        state = lambda page: re.findall(r"(Heat lamp|UVB).*?>(On|Off|\?\?)<", self.c.get(page).text, re.S)
+        self.assertEqual(state("/animals/1"), [("Heat lamp", "Off")])
+        self.assertEqual(state("/animals/2"), [("UVB", "On")])
+        hear(2)
+        self.assertEqual(sorted(state("/environment?type=outlets")), [("Heat lamp", "On"), ("UVB", "Off")])
+        self.now += 600
+        self.assertEqual(state("/animals/1"), [("Heat lamp", "??")])
+        self.c.post("/outlets/1", data=dict(form, right_label=""))
+        self.assertEqual(state("/environment?type=outlets"), [("Heat lamp", "??")])
+        self.c.post("/outlets/1", data=dict(remove=1))
+        self.assertEqual(state("/environment?type=outlets"), [])
+
+
 class Broadcasts(unittest.TestCase):
     """Real broadcasts heard from the Pi, except where noted."""
     SENSOR = "0d09475648353037355f34383630030388ec02010509ff88ec0007c0c93800"
@@ -662,6 +690,11 @@ class Broadcasts(unittest.TestCase):
 
     def test_below_freezing(self):  # made up: -1.2 C, 45.6%
         self.assertEqual(govee.climate(bytes.fromhex("0080 30a8 3800")), {"temp_f": 29.8, "humidity": 45.6, "battery": 56})
+
+    def test_outlets(self):
+        self.assertEqual([govee.outlet_state(bytes.fromhex("0319000008ff4388ec000201" + s)) for s in ("00", "01", "03", "04")],
+                         [0, 1, 3, None])
+        self.assertIsNone(govee.outlet_state(bytes.fromhex("020105130969686f6d656e745f48353038325f39394433")))
 
     def test_other_devices_and_damaged_data_give_no_reading(self):
         for data in ("020105130969686f6d656e745f48353038325f45384239",  # outlet

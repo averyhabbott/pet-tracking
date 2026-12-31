@@ -146,8 +146,38 @@ thead th { color: var(--soft); }
 .steps li { padding: 4px 0; }
 .steps + p { max-width: 620px; }
 .found b { font-size: 1.3rem; }
-.switch { padding: 2px 14px; border: 1px solid var(--line); border-radius: 99px; color: var(--soft); }
-.switch.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.yellow { --o: #f2c94c; } .orange { --o: #f2994a; } .red { --o: #ef6a5a; } .pink { --o: #f08cc0; } .purple { --o: #b18cf5; } .blue { --o: #62a8f0; } .green { --o: #7fd08f; } .white { --o: #eef1ec; }
+.sockets { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 20px 0 4px; padding: 0; list-style: none; }
+.sockets .right { grid-area: 1 / 2; }
+.sockets li { display: grid; justify-items: center; align-content: start; min-width: 0; text-align: center; overflow-wrap: anywhere; }
+.socket { display: block; width: 88px; height: 88px; margin-bottom: 14px; border: 2px solid #2c352c; border-radius: 24px; background: linear-gradient(#1c231c, #101510); box-shadow: inset 0 2px 5px #0009; }
+.socket svg { display: block; width: 100%; height: 100%; fill: none; stroke: #050705; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.socket .ground { fill: #050705; stroke-width: 1; }
+.socket.on { border-color: color-mix(in srgb, var(--o), #fff 45%); background: radial-gradient(circle, color-mix(in srgb, var(--o), #fff 60%), var(--o) 75%); box-shadow: 0 0 10px var(--o), 0 0 34px color-mix(in srgb, var(--o), transparent 35%); }
+.socket.unknown { border-style: dashed; border-color: var(--soft); background: none; box-shadow: none; }
+.socket.unknown svg { stroke: var(--line); }
+.on-off { color: var(--soft); font-weight: 400; }
+.on-off.on { color: var(--text); font-weight: 700; }
+.env h3 { margin: 0; font-size: 1.15rem; }
+.env .unheard { margin-top: 12px; text-align: center; }
+.outlet-pair { display: inline-grid; grid-template-columns: 88px 88px; gap: 12px; margin-bottom: 8px; padding: 20px 16px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--bg); }
+.outlet-pair > div { display: grid; justify-items: center; gap: 4px; }
+.outlet-pair .socket { width: 64px; height: 64px; margin-bottom: 10px; border-radius: 18px; }
+.color-field { display: grid; gap: 4px; min-width: 0; color: var(--soft); }
+.colors { position: relative; }
+.colors i { flex: none; width: 20px; height: 20px; border-radius: 5px; background: var(--o); }
+.colors summary, .colors label { display: flex; align-items: center; gap: 10px; color: var(--text); cursor: pointer; }
+.colors summary { min-height: 46px; margin: 0; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-size: 1rem; font-weight: 400; list-style: none; }
+.colors summary::-webkit-details-marker { display: none; }
+.colors summary::after { content: ""; width: 7px; height: 7px; margin: -4px 2px 0 auto; border: solid var(--text); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.colors > div { position: absolute; z-index: 2; top: calc(100% + 4px); left: 0; right: 0; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); box-shadow: 0 8px 24px #000a; }
+.colors label { position: relative; padding: 9px; border-radius: 6px; }
+.colors label:hover, .colors label:has(:checked) { background: #1d2a1f; }
+.colors label:has(:focus-visible) { outline: 3px solid var(--accent); }
+.fields .colors input { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; margin: 0; opacity: 0; pointer-events: none; }
+.outlet-pair + .soft { display: block; }
+.side-of-pair { display: grid; gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.side-of-pair legend { padding: 0 0 6px; font-weight: 600; }
 
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
 .row { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; margin-bottom: 12px; }
@@ -375,3 +405,4 @@ summary.entry { margin: 0; font-size: inherit; font-weight: 400; }
 .whom label:has(:checked) { border-color: var(--accent); background: #1d2a1f; }
 .fields .whom input { width: 20px; height: 20px; }
 .repeat:has(option[value=""]:checked) .every { display: none; }
+@media (max-width: 480px) { .tabs.types { flex-wrap: nowrap; gap: 2px; overflow-x: auto; font-size: .9rem; } .tabs.types a { padding: 10px 8px; white-space: nowrap; } }
